@@ -39,13 +39,55 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Build APK arm64
-        run: flutter build apk --release --target-platform android-arm64
+      # APK universel (armeabi-v7a, arm64-v8a, x86_64) : un APK arm64 seul
+      # s'installe sur un téléphone 32 bits mais plante au lancement.
+      - name: Build APK universel
+        run: flutter build apk --release
+
+      - name: Contrôle des architectures de l'APK
+        run: bash .github/scripts/check_apk_abis.sh build/app/outputs/flutter-apk/app-release.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: calc-for-all-apk-arm64
+          name: calc-for-all-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+
+  # Lance réellement l'APK de release sur un émulateur Android 10 (API 29)
+  android-smoke:
+    needs: build-apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: calc-for-all-apk
+          path: apk
+
+      - name: Activer KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Lancement sur Android 10
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash .github/scripts/android_smoke.sh apk/app-release.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-smoke-logs
+          path: |
+            logcat.txt
+            screen.png
+          if-no-files-found: ignore
 
   build-web:
     runs-on: ubuntu-latest

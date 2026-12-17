@@ -59,11 +59,12 @@ jobs:
             *) echo "::error::Le tag $TAG ne correspond pas à la version $VER du pubspec"; exit 1 ;;
           esac
 
-      - name: Build APK arm64
+      - name: Build APK universel
         run: |
-          flutter build apk --release --target-platform android-arm64
+          flutter build apk --release
+          bash .github/scripts/check_apk_abis.sh build/app/outputs/flutter-apk/app-release.apk
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/calc-for-all-${TAG}-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/calc-for-all-${TAG}.apk"
 
       - name: Build Web (/app/)
         run: |

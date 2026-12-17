@@ -3,7 +3,15 @@ name: Build APK + Web
 on:
   push:
     branches: [ main ]
+  # Validation des PR : analyse, tests, APK et build Web, sans déploiement
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
+
+# Une nouvelle poussée sur une PR annule le run précédent devenu inutile
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write
@@ -76,6 +84,7 @@ jobs:
           path: build/web
 
       - name: Deploy to calc-for-all-web /app (Vercel)
+        if: github.event_name != 'pull_request'
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |

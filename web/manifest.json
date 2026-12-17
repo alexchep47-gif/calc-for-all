@@ -1,11 +1,11 @@
 {
-    "name": "Calc For All",
+    "name": "Calc for all",
     "short_name": "CFA",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "Calc For All - Calculatrice scientifique et étude de fonctions hors-ligne.",
+    "description": "Calculatrice scientifique, grapheur interactif et outils mathématiques, hors ligne.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

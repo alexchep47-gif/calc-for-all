@@ -26,17 +26,22 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.50.3'
           channel: stable
           cache: true
 
       - run: flutter pub get
 
-      - name: Build Web release (V2.7+)
+      - name: Analyse et tests (bloquants)
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Build Web release
         run: |
           echo "Building version from pubspec:"
           grep '^version:' pubspec.yaml
-          flutter build web --release --base-href "${{ steps.pages.outputs.base_path }}/"
+          flutter build web --release --no-web-resources-cdn --base-href "${{ steps.pages.outputs.base_path }}/"
           echo "Built version.json:"
           cat build/web/version.json
 
@@ -46,7 +51,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: calc-for-all-web-v27
+          name: calc-for-all-web-preview
           path: build/web
 
   deploy:

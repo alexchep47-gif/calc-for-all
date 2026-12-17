@@ -1,337 +1,332 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
-import 'dart:math' as math;
-import '../../data/services/math_library.dart';
+import 'package:provider/provider.dart';
 
-/// Solveur d'équations polynomiales de degré n
+import '../../core/history.dart';
+import '../../core/modules.dart';
+import '../../core/settings.dart';
+import '../../math/ast.dart';
+import '../../math/printer.dart';
+import '../../math/solver.dart';
+import '../../widgets/common.dart';
+
+/// Résolution d'équations : saisie libre (polynômes exacts, équations
+/// transcendantes, solutions générales trigonométriques) ou coefficients.
 class SolverScreen extends StatefulWidget {
-  const SolverScreen({super.key});
+  /// Équation pré-remplie (ex. depuis l'OCR) ; résolue à l'ouverture.
+  final String? initial;
+  const SolverScreen({super.key, this.initial});
 
   @override
   State<SolverScreen> createState() => _SolverScreenState();
 }
 
 class _SolverScreenState extends State<SolverScreen> {
-  int _degree = 2;
-  final List<TextEditingController> _controllers = [];
-  String _result = '';
-  String _steps = '';
+  /// Calcul de l'exemple à l'ouverture (sans l'ajouter à l'historique).
+  bool _auto = false;
+
+  final _eq = TextEditingController(text: 'x^2 - 5x + 6 = 0');
+  int _degree = 3;
+  List<TextEditingController> _coef = [];
+  int _mode = 0;
+  EquationSolution? _sol;
+  PolySolution? _poly;
+  MathError? _err;
+  String? _errExtra;
 
   @override
   void initState() {
     super.initState();
-    _initControllers();
+    _setDegree(3, initial: const ['1', '-6', '11', '-6']);
+    final init = widget.initial;
+    final fromOcr = init != null && init.trim().isNotEmpty;
+    if (fromOcr) _eq.text = init.contains('=') ? init : '$init = 0';
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _auto = !fromOcr;
+      _solveEquation();
+      _auto = false;
+    });
   }
 
-  void _initControllers() {
-    for (final c in _controllers) {
+  void _setDegree(int d, {List<String>? initial}) {
+    final old = _coef.map((c) => c.text).toList();
+    for (final c in _coef) {
       c.dispose();
     }
-    _controllers.clear();
-    for (int i = 0; i <= _degree; i++) {
-      _controllers.add(TextEditingController(text: i == 0 ? '1' : '0'));
-    }
+    _degree = d;
+    _coef = List.generate(d + 1, (i) {
+      final v = initial != null && i < initial.length ? initial[i] : (i < old.length ? old[i] : '0');
+      return TextEditingController(text: v);
+    });
   }
 
   @override
   void dispose() {
-    for (final c in _controllers) {
+    _eq.dispose();
+    for (final c in _coef) {
       c.dispose();
     }
     super.dispose();
   }
 
-  List<double> _getCoefficients() {
-    return _controllers.map((c) {
-      return double.tryParse(c.text.replaceAll(',', '.')) ?? 0.0;
-    }).toList();
-  }
-
-  void _solve() {
-    final coeffs = _getCoefficients();
-    if (coeffs.every((c) => c == 0)) {
-      setState(() {
-        _result = 'Polynôme nul';
-        _steps = 'Tous les coefficients sont nuls.';
-      });
-      return;
-    }
-
-    int realDegree = 0;
-    for (int i = 0; i < coeffs.length; i++) {
-      if (coeffs[i].abs() > 1e-12) {
-        realDegree = _degree - i;
-        break;
-      }
-    }
-
-    final buffer = StringBuffer();
-    buffer.writeln('Équation : ${_formatPolynomial(coeffs)} = 0');
-    buffer.writeln('Degré détecté : $realDegree');
-    buffer.writeln();
-
-    if (realDegree == 0) {
-      setState(() {
-        _result = coeffs.last == 0 ? 'Identité (toujours vrai)' : 'Aucune solution';
-        _steps = buffer.toString();
-      });
-      return;
-    }
-
-    if (realDegree == 1) {
-      final a = coeffs[coeffs.length - 2];
-      final b = coeffs.last;
-      final x = -b / a;
-      buffer.writeln('Forme : ax + b = 0');
-      buffer.writeln('a = $a , b = $b');
-      buffer.writeln('Solution exacte : x = -b / a = ${MathLibrary.format(x)}');
-      setState(() {
-        _result = 'x = ${MathLibrary.format(x)}';
-        _steps = buffer.toString();
-      });
-      return;
-    }
-
-    if (realDegree == 2) {
-      final a = coeffs[coeffs.length - 3];
-      final b = coeffs[coeffs.length - 2];
-      final c = coeffs.last;
-      final delta = b * b - 4 * a * c;
-
-      buffer.writeln('Forme : ax² + bx + c = 0');
-      buffer.writeln('a = $a , b = $b , c = $c');
-      buffer.writeln('Discriminant Δ = b² − 4ac = $delta');
-      buffer.writeln();
-
-      if (delta > 0) {
-        final x1 = (-b + math.sqrt(delta)) / (2 * a);
-        final x2 = (-b - math.sqrt(delta)) / (2 * a);
-        buffer.writeln('Δ > 0 → deux solutions réelles distinctes');
-        buffer.writeln('x₁ = (-b + √Δ) / 2a = ${MathLibrary.format(x1)}');
-        buffer.writeln('x₂ = (-b − √Δ) / 2a = ${MathLibrary.format(x2)}');
-        setState(() {
-          _result = 'x₁ = ${MathLibrary.format(x1)}\nx₂ = ${MathLibrary.format(x2)}';
-          _steps = buffer.toString();
-        });
-      } else if (delta.abs() < 1e-10) {
-        final x = -b / (2 * a);
-        buffer.writeln('Δ = 0 → une solution double');
-        buffer.writeln('x = -b / 2a = ${MathLibrary.format(x)}');
-        setState(() {
-          _result = 'x = ${MathLibrary.format(x)} (double)';
-          _steps = buffer.toString();
-        });
-      } else {
-        buffer.writeln('Δ < 0 → pas de solution réelle');
-        buffer.writeln('Solutions complexes possibles');
-        setState(() {
-          _result = 'Pas de solution réelle (Δ < 0)';
-          _steps = buffer.toString();
-        });
-      }
-      return;
-    }
-
-    buffer.writeln('Degré ≥ 3 : utilisation d’une méthode numérique');
-    buffer.writeln('(Newton-Raphson avec plusieurs points de départ)');
-    buffer.writeln('Les solutions sont approchées.');
-    buffer.writeln();
-
-    final roots = _findRootsNumerically(coeffs);
-    if (roots.isEmpty) {
-      buffer.writeln('Aucune racine réelle trouvée dans l’intervalle exploré.');
-      setState(() {
-        _result = 'Aucune racine réelle évidente';
-        _steps = buffer.toString();
-      });
-      return;
-    }
-
-    buffer.writeln('Racines réelles approchées trouvées :');
-    for (int i = 0; i < roots.length; i++) {
-      buffer.writeln('  x${i + 1} = ${MathLibrary.format(roots[i])}');
-    }
-
+  void _solveEquation() {
+    final s = context.read<Settings>();
     setState(() {
-      _result = roots.map((r) => 'x = ${MathLibrary.format(r)}').join('\n');
-      _steps = buffer.toString();
+      _err = null;
+      _errExtra = null;
+      _poly = null;
+      try {
+        _sol = solveEquation(_eq.text, french: s.fr, degrees: s.degrees);
+        final shown = _sol!.allReals
+            ? 'ℝ'
+            : (_sol!.general ?? (_sol!.display.isEmpty ? '∅' : _sol!.display.join(' ; ')));
+        if (!_auto) context.read<HistoryStore>().add('solver', _eq.text, shown);
+      } on MathError catch (e) {
+        _sol = null;
+        _err = e;
+      } catch (e) {
+        _sol = null;
+        _err = const MathError('Équation invalide', 'Invalid equation');
+      }
     });
   }
 
-  double _evalPoly(List<double> coeffs, double x) {
-    double result = 0;
-    for (final c in coeffs) {
-      result = result * x + c;
-    }
-    return result;
-  }
-
-  List<double> _derivative(List<double> coeffs) {
-    final n = coeffs.length - 1;
-    if (n <= 0) return [0];
-    final deriv = <double>[];
-    for (int i = 0; i < n; i++) {
-      deriv.add(coeffs[i] * (n - i));
-    }
-    return deriv;
-  }
-
-  List<double> _findRootsNumerically(List<double> coeffs) {
-    final roots = <double>[];
-    final starts = [-10.0, -5.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 5.0, 10.0, -20.0, 20.0];
-
-    for (final start in starts) {
-      double x = start;
-      for (int iter = 0; iter < 80; iter++) {
-        final fx = _evalPoly(coeffs, x);
-        final dfx = _evalPoly(_derivative(coeffs), x);
-        if (dfx.abs() < 1e-14) break;
-        final next = x - fx / dfx;
-        if ((next - x).abs() < 1e-10) {
-          x = next;
-          break;
+  void _solveCoefficients() {
+    final fr = context.read<Settings>().fr;
+    setState(() {
+      _err = null;
+      _errExtra = null;
+      _sol = null;
+      final cs = <double>[];
+      for (var i = 0; i < _coef.length; i++) {
+        final v = readNumber(_coef[i].text);
+        if (v == null) {
+          _err = const MathError('Coefficient invalide', 'Invalid coefficient');
+          _errExtra = fr
+              ? 'Vérifiez le coefficient de x^${_degree - i} (nombre, fraction 1/3 ou √2 acceptés).'
+              : 'Check the coefficient of x^${_degree - i} (numbers, fractions 1/3 or √2 accepted).';
+          _poly = null;
+          return;
         }
-        x = next;
+        cs.add(v);
       }
-
-      final fxFinal = _evalPoly(coeffs, x);
-      if (fxFinal.abs() < 1e-6) {
-        bool isNew = true;
-        for (final r in roots) {
-          if ((r - x).abs() < 1e-4) {
-            isNew = false;
-            break;
-          }
-        }
-        if (isNew) roots.add(x);
+      if (cs.first == 0) {
+        _err = const MathError('Le coefficient dominant est nul', 'Leading coefficient is zero');
+        _errExtra = fr ? 'Réduisez le degré ou saisissez un coefficient non nul pour x^$_degree.' : 'Lower the degree or enter a non-zero x^$_degree coefficient.';
+        _poly = null;
+        return;
       }
-    }
-
-    roots.sort();
-    return roots;
-  }
-
-  String _formatPolynomial(List<double> coeffs) {
-    final parts = <String>[];
-    final n = coeffs.length - 1;
-    for (int i = 0; i < coeffs.length; i++) {
-      final c = coeffs[i];
-      if (c.abs() < 1e-12) continue;
-      final power = n - i;
-      String term;
-      if (power == 0) {
-        term = c.toString();
-      } else if (power == 1) {
-        term = c == 1 ? 'x' : (c == -1 ? '-x' : '${c}x');
-      } else {
-        term = c == 1 ? 'x^$power' : (c == -1 ? '-x^$power' : '${c}x^$power');
-      }
-      parts.add(term);
-    }
-    if (parts.isEmpty) return '0';
-    return parts.join(' + ').replaceAll('+ -', '- ');
+      _poly = solvePolynomial(cs.reversed.toList(), french: fr);
+      context.read<HistoryStore>().add('solver', polyToString(cs.reversed.toList()), _poly!.roots.map((r) => r.exact).join(' ; '));
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Solveur d’équations')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+    final fr = isFr(context);
+    return ModuleScaffold(
+      title: fr ? 'Équations' : 'Equations',
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Degré du polynôme', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Slider(
-                  value: _degree.toDouble(),
-                  min: 1,
-                  max: 8,
-                  divisions: 7,
-                  label: 'Degré $_degree',
-                  onChanged: (v) {
-                    setState(() {
-                      _degree = v.round();
-                      _initControllers();
-                    });
-                  },
-                ),
-              ),
-              Text('n = $_degree', style: const TextStyle(fontWeight: FontWeight.bold)),
+          SegmentedButton<int>(
+            segments: [
+              ButtonSegment(value: 0, label: Text(fr ? 'Équation libre' : 'Any equation'), icon: const Icon(Icons.edit_outlined)),
+              ButtonSegment(value: 1, label: Text(fr ? 'Polynôme degré n' : 'Degree-n polynomial'), icon: const Icon(Icons.functions)),
             ],
+            selected: {_mode},
+            onSelectionChanged: (v) => setState(() {
+              _mode = v.first;
+              _err = null;
+            }),
           ),
           const SizedBox(height: 12),
-          Text('Coefficients (aₙ → a₀)', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          ...List.generate(_controllers.length, (i) {
-            final power = _degree - i;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: TextField(
-                controller: _controllers[i],
-                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                decoration: InputDecoration(
-                  labelText: power == 0 ? 'a₀ (constante)' : 'a$power (coeff de x^$power)',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            );
-          }),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: _solve,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(52),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            ),
-            child: const Text('Résoudre', style: TextStyle(fontSize: 17)),
-          ),
-          if (_result.isNotEmpty) ...[
-            const SizedBox(height: 24),
-            Card(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  children: [
-                    const Text('Solutions', style: TextStyle(color: Colors.grey)),
-                    const SizedBox(height: 8),
-                    Text(
-                      _result,
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, height: 1.4),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-            ).animate().fadeIn().scale(),
-            const SizedBox(height: 12),
-            Card(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Étapes & explications', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                    const SizedBox(height: 10),
-                    Text(_steps, style: const TextStyle(height: 1.45, fontSize: 13)),
-                  ],
-                ),
-              ),
-            ).animate().fadeIn(delay: 100.ms),
-          ],
-          const SizedBox(height: 20),
-          const Text(
-            'Note :\n'
-            '• Degré 1 et 2 → solutions exactes\n'
-            '• Degré ≥ 3 → solutions numériques approchées\n'
-            '• Seules les racines réelles sont affichées',
-            style: TextStyle(color: Colors.grey, fontSize: 12, height: 1.4),
-          ),
+          if (_mode == 0) _equationInput(fr) else _coefInput(fr),
+          if (_err != null) ErrorNote(_err!.message(fr), hint: _errExtra ?? (fr ? 'Exemple : 2x^2 + 3x - 5 = 0, sin(x) = 1/2, e^x = 3x.' : 'Example: 2x^2 + 3x - 5 = 0, sin(x) = 1/2, e^x = 3x.')),
+          if (_sol != null) _equationResult(fr),
+          if (_poly != null) _polyResult(_poly!, fr),
         ],
       ),
     );
+  }
+
+  Widget _equationInput(bool fr) {
+    return SectionCard(
+      title: fr ? 'Équation en x' : 'Equation in x',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _eq,
+            style: const TextStyle(fontSize: 20),
+            decoration: InputDecoration(
+              hintText: 'x^3 - 6x^2 + 11x - 6 = 0',
+              suffixIcon: IconButton(
+                tooltip: fr ? 'Effacer' : 'Clear',
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () => _eq.clear(),
+              ),
+            ),
+            onSubmitted: (_) => _solveEquation(),
+          ),
+          const SizedBox(height: 12),
+          ExampleChips(
+            examples: const ['x^2 - 5x + 6 = 0', 'x^2 + x + 1 = 0', 'x^4 - 5x^2 + 4 = 0', '2x^3 - 3x^2 - 11x + 6 = 0', 'sin(x) = 1/2', 'e^x = 3x', 'ln(x) = 2', '|2x - 1| = 3'],
+            onPick: (e) {
+              _eq.text = e;
+              _solveEquation();
+            },
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(onPressed: _solveEquation, icon: const Icon(Icons.check_rounded), label: Text(fr ? 'Résoudre' : 'Solve')),
+        ],
+      ),
+    );
+  }
+
+  Widget _coefInput(bool fr) {
+    return SectionCard(
+      title: fr ? 'Coefficients' : 'Coefficients',
+      trailing: DropdownButton<int>(
+        value: _degree,
+        items: [for (var d = 1; d <= 10; d++) DropdownMenuItem(value: d, child: Text('${fr ? 'Degré' : 'Degree'} $d'))],
+        onChanged: (d) => setState(() => _setDegree(d!)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FieldGrid(
+            minItemWidth: 110,
+            children: [
+              for (var i = 0; i <= _degree; i++)
+                NumField(
+                  label: _degree - i == 0 ? 'a₀' : '${'a${subscript('${_degree - i}')}'} (x${_degree - i == 1 ? '' : superscript('${_degree - i}')})',
+                  controller: _coef[i],
+                  onSubmitted: _solveCoefficients,
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(onPressed: _solveCoefficients, icon: const Icon(Icons.check_rounded), label: Text(fr ? 'Résoudre' : 'Solve')),
+        ],
+      ),
+    );
+  }
+
+  Widget _equationResult(bool fr) {
+    final s = _sol!;
+    final theme = Theme.of(context);
+    String? fExpr;
+    try {
+      final (l, r) = parseEquation(_eq.text);
+      fExpr = toInput(sub(l, r));
+    } catch (_) {}
+    return SectionCard(
+      title: fr ? 'Solutions' : 'Solutions',
+      trailing: fExpr == null
+          ? null
+          : TextButton.icon(
+              onPressed: () {
+                final parts = _eq.text.split('=');
+                openInGraph(context, parts.length == 2 ? ['y = ${parts[0]}', 'y = ${parts[1]}'] : ['y = $fExpr']);
+              },
+              icon: const Icon(Icons.show_chart_rounded),
+              label: Text(fr ? 'Graphique' : 'Graph'),
+            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (s.allReals)
+            Text(fr ? 'Tout réel est solution : S = ℝ' : 'Every real number is a solution: S = ℝ', style: theme.textTheme.titleLarge)
+          else if (s.general != null) ...[
+            Text(fr ? 'Solution générale' : 'General solution', style: theme.textTheme.bodySmall),
+            const SizedBox(height: 4),
+            Row(children: [
+              Expanded(child: SelectableText(s.general!, style: theme.textTheme.titleMedium)),
+              CopyButton(text: s.general!),
+            ]),
+            const SizedBox(height: 8),
+          ],
+          if (!s.allReals && s.display.isEmpty && s.general == null)
+            Text(fr ? 'Aucune solution réelle trouvée : S = ∅' : 'No real solution found: S = ∅', style: theme.textTheme.titleMedium),
+          if (s.polynomial != null) ..._rootList(s.polynomial!, fr) else
+            for (final d in s.display) Row(children: [Expanded(child: SelectableText(d, style: theme.textTheme.titleMedium)), CopyButton(text: d)]),
+          const SizedBox(height: 8),
+          StepsView(s.steps),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _rootList(PolySolution p, bool fr) {
+    final theme = Theme.of(context);
+    final real = p.roots.where((r) => r.isReal).toList();
+    final cplx = p.roots.where((r) => !r.isReal).toList();
+    return [
+      if (real.isNotEmpty) Text(fr ? 'Racines réelles' : 'Real roots', style: theme.textTheme.bodySmall),
+      for (final r in real)
+        ResultRow(
+          label: 'x${real.length > 1 ? subscript('${real.indexOf(r) + 1}') : ''}',
+          value: r.exact + (r.multiplicity > 1 ? (fr ? '  (multiplicité ${r.multiplicity})' : '  (multiplicity ${r.multiplicity})') : '') +
+              (r.exact != formatNumber(r.value.re) ? '  ≈ ${formatNumber(r.value.re, digits: 8)}' : ''),
+          emphasize: true,
+        ),
+      if (cplx.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text(fr ? 'Racines complexes (dans ℂ)' : 'Complex roots (in ℂ)', style: theme.textTheme.bodySmall),
+        for (final r in cplx) ResultRow(label: 'z', value: r.exact),
+      ],
+      if (real.isEmpty && cplx.isEmpty) Text(fr ? 'Aucune racine' : 'No root'),
+    ];
+  }
+
+  Widget _polyResult(PolySolution p, bool fr) {
+    final poly = polyToString(p.coeffs);
+    return SectionCard(
+      title: 'P(x) = $poly',
+      trailing: IconButton(
+        tooltip: fr ? 'Voir sur le graphique' : 'Show on graph',
+        icon: const Icon(Icons.show_chart_rounded),
+        onPressed: () => openInGraph(context, ['y = ${poly.replaceAll('−', '-').replaceAllMapped(RegExp('[⁰¹²³⁴⁵⁶⁷⁸⁹]+'), (m) => '^${_unsup(m[0]!)}')}']),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ..._rootList(p, fr),
+          if (p.roots.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ResultRow(label: fr ? 'Forme factorisée' : 'Factored form', value: _factored(p)),
+          ],
+          StepsView(p.steps),
+        ],
+      ),
+    );
+  }
+
+  String _unsup(String s) {
+    const d = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+    return s.split('').map((c) => d.indexOf(c).toString()).join();
+  }
+
+  String _factored(PolySolution p) {
+    final a = p.coeffs.last;
+    final parts = <String>[];
+    for (final r in p.roots) {
+      String f;
+      if (r.isReal) {
+        final v = r.value.re;
+        if (v == 0) {
+          f = 'x';
+        } else {
+          f = v < 0 ? '(x + ${exactForm(-v)})' : '(x − ${exactForm(v)})';
+        }
+      } else {
+        f = '(x − (${r.exact}))';
+      }
+      if (r.multiplicity > 1) f = '$f${superscript('${r.multiplicity}')}';
+      parts.add(f);
+    }
+    final lead = a == 1 ? '' : (a == -1 ? '−' : exactForm(a));
+    return '$lead${parts.join('')}';
   }
 }

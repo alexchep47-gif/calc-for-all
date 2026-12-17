@@ -1,14 +1,17 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:provider/provider.dart';
 
-import '../../core/l10n/locale_provider.dart';
-import '../../core/routes/app_routes.dart';
-import '../../data/services/calculator_service.dart';
-import '../../data/services/ocr_service.dart';
+import '../../core/modules.dart';
+import '../../math/parser.dart';
+import '../../math/printer.dart';
+import '../../widgets/common.dart';
+import '../solver/solver_screen.dart';
+import 'ocr_engine.dart';
+import 'ocr_text.dart';
 
+/// Scanner : photo d'un exercice → expression éditable → calcul, tracé, résolution.
 class OcrScreen extends StatefulWidget {
   const OcrScreen({super.key});
 
@@ -17,157 +20,173 @@ class OcrScreen extends StatefulWidget {
 }
 
 class _OcrScreenState extends State<OcrScreen> {
-  final OcrService _ocrService = OcrService();
-  final CalculatorService _calc = CalculatorService();
-  bool _isBusy = false;
-  String _text = '';
-  String _error = '';
-  String _calcResult = '';
+  final _picker = ImagePicker();
+  final _text = TextEditingController();
+  Uint8List? _image;
+  bool _busy = false;
+  bool _showLoader = false;
+  String? _error;
+  String? _raw;
 
-  Future<void> _scanFrom(ImageSource source) async {
-    setState(() {
-      _isBusy = true;
-      _error = '';
-      _text = '';
-      _calcResult = '';
-    });
-    try {
-      final text = await _ocrService.recognizeExpression(source: source);
-      if (!mounted) return;
-      setState(() {
-        _isBusy = false;
-        _text = text ?? '';
-        if (_text.isEmpty) {
-          _error = kIsWeb
-              ? 'Aucun texte détecté. Photo nette d’écriture imprimée recommandée.'
-              : 'Aucun texte lisible. Pour le manuscrit : contraste élevé, une ligne.';
-        } else {
-          _calcResult = _calc.evaluate(_text);
-        }
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _isBusy = false;
-        _error = 'Échec de la lecture. Vérifiez l’image.';
-      });
-    }
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
   }
 
-  void _sendToCalculator() {
-    if (_text.isEmpty) return;
-    Navigator.pushNamed(
-      context,
-      AppRoutes.calculator,
-      arguments: _text,
-    );
+  Future<void> _pick(ImageSource source) async {
+    final fr = isFr(context);
+    setState(() {
+      _error = null;
+    });
+    XFile? file;
+    try {
+      file = await _picker.pickImage(source: source, maxWidth: 2400, maxHeight: 2400, imageQuality: 95);
+    } catch (e) {
+      setState(() => _error = fr
+          ? 'Impossible d\'ouvrir ${source == ImageSource.camera ? 'la caméra' : 'la galerie'}. Vérifiez l\'autorisation dans les réglages du téléphone.'
+          : 'Could not open the ${source == ImageSource.camera ? 'camera' : 'gallery'}. Check the permission in your phone settings.');
+      return;
+    }
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    setState(() {
+      _image = bytes;
+      _busy = true;
+      _showLoader = false;
+    });
+    // Indicateur seulement si l'attente dépasse 300 ms
+    Future.delayed(const Duration(milliseconds: 300), () {
+      if (mounted && _busy) setState(() => _showLoader = true);
+    });
+    try {
+      final raw = await recognizeText(bytes, kIsWeb ? null : file.path);
+      final clean = normalizeOcrText(raw);
+      setState(() {
+        _raw = raw;
+        _text.text = clean;
+        if (clean.isEmpty) {
+          _error = fr ? 'Aucun texte reconnu. Reprenez la photo de plus près, bien éclairée, une seule ligne.' : 'No text found. Retake the photo closer, well lit, one line.';
+        }
+      });
+    } on UnsupportedError {
+      setState(() => _error = fr
+          ? 'La reconnaissance n\'est pas disponible ici (Android, iOS et navigateur uniquement). Saisissez l\'expression ci-dessous.'
+          : 'Recognition is not available here (Android, iOS and browser only). Type the expression below.');
+    } catch (e) {
+      setState(() => _error = fr ? 'La reconnaissance a échoué. Réessayez avec une image plus nette.' : 'Recognition failed. Try a sharper image.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _showLoader = false;
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final locale = context.watch<LocaleProvider>();
-    final isFr = locale.isFrench;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(isFr ? 'Lecture OCR' : 'OCR Reader'),
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Card(
-              color: Colors.blue.shade50,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  isFr
-                      ? 'Le texte reconnu est évalué. S’il est calculable, le résultat s’affiche ; sinon : « Erreur mathématique ». Vous pouvez l’envoyer à la calculatrice.'
-                      : 'Recognized text is evaluated. If valid, the result is shown; otherwise “Erreur mathématique”. You can send it to the calculator.',
-                  style: const TextStyle(height: 1.4, fontSize: 13),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
+    final fr = isFr(context);
+    final txt = _text.text.trim();
+    final hasEq = txt.contains('=');
+    final expr = txt.isEmpty ? null : tryParse(hasEq ? txt.split('=').last : txt);
+    final lhs = hasEq ? tryParse(txt.split('=').first) : null;
+    return ModuleScaffold(
+      title: fr ? 'Scanner' : 'Scan',
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed:
-                        _isBusy ? null : () => _scanFrom(ImageSource.gallery),
-                    icon: const Icon(Icons.photo_library_outlined),
-                    label: Text(isFr ? 'Galerie' : 'Gallery'),
-                  ),
+                Text(
+                  fr
+                      ? 'Photographiez une expression imprimée ou écrite proprement. La reconnaissance se fait sur l\'appareil : l\'image n\'est envoyée à aucun serveur.'
+                      : 'Take a photo of a printed or neatly written expression. Recognition runs on the device: the image is not sent to any server.',
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed:
-                        _isBusy ? null : () => _scanFrom(ImageSource.camera),
-                    icon: const Icon(Icons.camera_alt_outlined),
-                    label: Text(isFr ? 'Caméra' : 'Camera'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            if (_isBusy)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_error.isNotEmpty)
-              Card(
-                color: Colors.orange.shade50,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Text(_error),
-                ),
-              )
-            else if (_text.isNotEmpty) ...[
-              Text(isFr ? 'Texte reconnu' : 'Recognized text',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              SelectableText(_text,
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 12),
-              Text(isFr ? 'Résultat' : 'Result',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              Text(
-                _calcResult,
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: _calcResult == CalculatorService.mathError
-                      ? Colors.red.shade700
-                      : null,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: _text));
-                    },
-                    icon: const Icon(Icons.copy),
-                    label: Text(isFr ? 'Copier' : 'Copy'),
-                  ),
+                const SizedBox(height: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: [
                   FilledButton.icon(
-                    onPressed: _sendToCalculator,
-                    icon: const Icon(Icons.calculate),
-                    label: Text(isFr
-                        ? 'Envoyer à la calculatrice'
-                        : 'Send to calculator'),
+                    onPressed: _busy ? null : () => _pick(ImageSource.camera),
+                    icon: const Icon(Icons.photo_camera_outlined),
+                    label: Text(fr ? 'Prendre une photo' : 'Take a photo'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _pick(ImageSource.gallery),
+                    icon: const Icon(Icons.image_outlined),
+                    label: Text(fr ? 'Choisir une image' : 'Pick an image'),
+                  ),
+                ]),
+                if (_image != null) ...[
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 240),
+                      child: Image.memory(_image!, fit: BoxFit.contain),
+                    ),
                   ),
                 ],
-              ),
-            ],
-          ],
-        ),
+                if (_showLoader) ...[
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                    const SizedBox(width: 12),
+                    Text(fr ? 'Lecture de l\'image…' : 'Reading image…'),
+                  ]),
+                ],
+              ],
+            ),
+          ),
+          if (_error != null) ErrorNote(_error!),
+          SectionCard(
+            title: fr ? 'Expression reconnue (modifiable)' : 'Recognized expression (editable)',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _text,
+                  decoration: InputDecoration(
+                    border: const OutlineInputBorder(),
+                    hintText: 'x^2 - 5x + 6 = 0',
+                    helperText: _raw != null && _raw!.trim() != txt ? '${fr ? 'Texte brut' : 'Raw text'} : ${_raw!.trim().replaceAll('\n', ' ')}' : null,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 12),
+                if (txt.isNotEmpty)
+                  (expr != null && (!hasEq || lhs != null))
+                      ? Center(child: MathView(hasEq ? '${toTex(lhs!)} = ${toTex(expr)}' : toTex(expr), fontSize: 22))
+                      : Text(
+                          fr ? 'Expression incomplète ou mal lue : corrigez-la ci-dessus.' : 'Incomplete or misread expression: fix it above.',
+                          style: TextStyle(color: Theme.of(context).colorScheme.error),
+                        ),
+                const SizedBox(height: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  FilledButton.tonalIcon(
+                    onPressed: expr == null || hasEq ? null : () => Navigator.pushNamed(context, Routes.calculator, arguments: txt),
+                    icon: const Icon(Icons.calculate_outlined),
+                    label: Text(fr ? 'Calculer' : 'Compute'),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: expr == null ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => SolverScreen(initial: txt))),
+                    icon: const Icon(Icons.rule),
+                    label: Text(fr ? 'Résoudre' : 'Solve'),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: expr == null ? null : () => openInGraph(context, [hasEq && !txt.startsWith('y') ? txt : (hasEq ? txt : 'y = $txt')]),
+                    icon: const Icon(Icons.show_chart),
+                    label: Text(fr ? 'Tracer' : 'Plot'),
+                  ),
+                  if (txt.isNotEmpty) CopyButton(text: txt),
+                ]),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

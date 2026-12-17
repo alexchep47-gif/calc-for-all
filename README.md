@@ -1,76 +1,67 @@
-# Calc For All v3.5.0
+# Calc for all 4.0
 
-Calculatrice Flutter avancée, hors ligne, avec modules scientifiques, graphiques, probabilités, statistiques, géométrie, suites, matrices, solveur d’équations, nombres complexes et outils de conversion.
+Calculatrice scientifique et suite d'outils mathématiques en Flutter (Android, iOS, Web), du collège à l'université. Tout le calcul se fait sur l'appareil, sans connexion et sans compte.
 
-## Fonctionnalités
+Version Web : https://calc-for-all-web.vercel.app/app/
 
-- Calculatrice scientifique complète : opérations de base, fractions, racines, puissances, fonctions trigonométriques, logarithmes, etc.
-- Graphique de fonctions avec analyse visuelle
-- Nombres complexes
-- Géométrie, suites, dérivées et intégrales
-- Solveur d’équations et systèmes
-- Matrices et inéquations
-- Statistiques et probabilités
-- Convertisseur d’unités et devises
-- Conversion de bases numériques : binaire, octal, décimal, hexadécimal
-- Calcul des p-uplets en probabilités
-- Historique des calculs
-- Thème clair / sombre / OLED, taille de texte adaptable
-- 100 % hors ligne
-- Prise en charge de la langue française et anglaise
+## Modules
 
-## Aperçu web
+| Groupe | Module | Points forts |
+|---|---|---|
+| Essentiels | Calculatrice | Résultats exacts (fractions, √, π), développement décimal périodique, complexes, calcul littéral, mémoires `a = 5`, `ans`, clavier mathématique, degrés / radians |
+| | Grapheur | Fonctions, `x = g(y)`, implicites, inégalités (régions), polaires, paramétriques, points, curseurs animés, fonctions nommées `f(x) = …`, restrictions `{0 < x < 2}`, racines / extremums / intersections cliquables, export PNG et PDF |
+| Algèbre | Équations | Polynômes de degré n (racines rationnelles exactes, complexes, forme factorisée), équations quelconques, étapes |
+| | Systèmes et inéquations | Gauss exact (fractions), solutions paramétriques, systèmes non linéaires, inéquations à 1 variable, régions à 2 variables dans le grapheur |
+| | Matrices | Déterminant, inverse (Gauss-Jordan détaillé), FE/FER, rang, noyau, puissance, valeurs et vecteurs propres exacts |
+| | Nombres complexes | Formes algébrique, trigonométrique et exponentielle, racines n-ièmes, plan d'Argand |
+| | Arithmétique | Premiers, facteurs, diviseurs, φ, PGCD / PPCM (Euclide, Bézout), congruences, bases 2 à 36 |
+| Analyse | Dérivées et intégrales | Dérivées formelles jusqu'à l'ordre 4 avec règles, tangente ; primitives formelles et intégrales définies (exactes ou Gauss-Kronrod, bornes infinies) ; limites ; étude complète (domaine, parité, asymptotes, tableaux de signes et de variations) |
+| | Suites | Arithmétiques, géométriques, explicites, récurrentes : termes, sommes, monotonie, limite, graphique |
+| | Cercle trigonométrique | Angle à faire glisser, valeurs exactes des angles multiples de 15° |
+| Données | Statistiques | 1 variable (pondérée), classes, 2 variables avec 7 modèles de régression (dont Mayer), graphiques |
+| | Probabilités | 10 lois (normale, binomiale, Poisson, Student, χ², Fisher…), P(X ≤ b), quantiles, dénombrement |
+| | Finance | Intérêts composés avec versements, emprunt et tableau d'amortissement, pourcentages et TVA, VAN / TRI |
+| Outils | Convertisseur | Unités par catégorie, devises (FCFA, euro… taux modifiables) |
+| | Géométrie | Pythagore, triangle quelconque, Thalès, aires, volumes, deux points, vecteurs 3D |
+| | Exercices | Générateur à 3 niveaux (équations, fractions, dérivées, systèmes…), correction détaillée, score et série |
+| | Formulaire | Formules recherchables, rendu TeX, copie, tracé direct |
+| | Scanner | Photo d'un exercice → expression modifiable → calcul, résolution ou tracé (ML Kit sur mobile, Tesseract.js sur le Web, sans envoi de l'image) |
 
-Le projet est déployé sur Vercel pour la version Web :
+Également : recherche avec calcul rapide sur l'accueil, favoris, historique, thème clair / sombre / OLED, taille du texte, français / anglais.
 
-https://calc-for-all-web.vercel.app/app/
-
-Chaque push sur `main` déclenche la compilation Flutter Web de la version courante.
-
-## Compilation mobile (GitHub Actions)
-
-1. Ouvre l’onglet **Actions** du dépôt.
-2. Sélectionne le workflow **Build APK**.
-3. Clique sur **Run workflow**.
-4. Attends la fin du build.
-5. Télécharge l’artefact APK généré.
-
-## Structure du projet
+## Architecture
 
 ```text
 lib/
-  main.dart
-  core/
-  data/
-  features/
-    calculator/
-    graph/
-    complex/
-    history/
-    settings/
-    probability/
-    statistics/
-    converter/
-    geometry/
-    sequences/
-    matrices/
-    solver/
-    trigonometry/
-    exercises/
-    library/
-  widgets/
+  math/        moteur pur Dart, sans Flutter (parseur, évaluation réelle et complexe,
+               dérivation et intégration formelles, simplification, solveurs,
+               algèbre linéaire exacte, lois de probabilité, statistiques, unités)
+  graph/       grapheur : modèle, échantillonnage adaptatif, marching squares,
+               points remarquables, contrôleur, peintre
+  features/    un dossier par module (écran + logique propre)
+  widgets/     composants partagés (clavier mathématique, éditeur de matrice, TeX…)
+  core/        réglages, historique, thème, registre des modules, export PDF / PNG
+test/          moteur (avec l'oracle math_expressions), grapheur, modules, ouverture des écrans
 ```
+
+Bibliothèques : `rational` (fractions exactes), `data` (fonctions spéciales et lois), `flutter_math_fork` (TeX), `pdf` / `printing` / `share_plus` (export), `google_mlkit_text_recognition` + `image_picker` (scanner). Tesseract.js 5.1.1 (Apache-2.0) est hébergé dans `web/vendor/`.
 
 ## Développement
 
-- Flutter 3.x
-- Dart
-- Compatible web et mobile
-- Déploiement automatisé via GitHub Actions et Vercel
+```bash
+flutter pub get
+flutter analyze
+flutter test
+flutter run -d chrome
+flutter build web --release --no-web-resources-cdn --base-href /app/
+flutter build apk --release
+```
 
-## Notes
+Flutter 3.50 ou plus récent (Dart 3.12+).
 
-Ce projet a été conçu pour fournir une calculatrice polyvalente, éducative et autonome, avec un accès rapide à plusieurs modules de calcul avancés.
+## Intégration continue
 
-LICENCE:
-Projet personnel NEMMEGNE CHEPING ALEXANDRE MERVIN 
+- `build.yml` : à chaque push sur `main`, analyse + tests (bloquants), puis APK arm64 et version Web déployée sur Vercel (secret `GH_PAT`).
+- `deploy-web.yml` : aperçu Web sur GitHub Pages.
+
+Avant une publication sur le Play Store, remplacer la clé de signature de debug par une clé dédiée (voir `android/app/build.gradle`).

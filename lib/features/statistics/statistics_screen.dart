@@ -1,14 +1,17 @@
-import 'dart:math' as math;
+import 'dart:math' as m;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 
-import '../../core/l10n/locale_provider.dart';
-import '../../data/services/math_library.dart';
-import '../../data/services/regression_service.dart';
+import '../../core/history.dart';
+import '../../core/modules.dart';
+import '../../math/printer.dart';
+import '../../math/stats.dart';
+import '../../core/settings.dart';
+import '../../widgets/common.dart';
 
-/// Statistiques : 1D, x/y (régressions détaillées), séries groupées
+/// Statistiques : série simple (avec effectifs), séries groupées en classes,
+/// statistiques à deux variables et régressions (dont Mayer).
 class StatisticsScreen extends StatefulWidget {
   const StatisticsScreen({super.key});
 
@@ -16,421 +19,506 @@ class StatisticsScreen extends StatefulWidget {
   State<StatisticsScreen> createState() => _StatisticsScreenState();
 }
 
+/// Liste « 1, 2, 3 » ou « 1 2 3 » ou « 1;2;3 » (virgule décimale « 1,5 » acceptée si séparée par ; ou espace).
+List<double>? parseNumbers(String s) {
+  final t = s.trim();
+  if (t.isEmpty) return const [];
+  final useSemicolonOrSpace = t.contains(';') || (t.contains(' ') && !t.contains(', '));
+  final tokens = useSemicolonOrSpace
+      ? t.split(RegExp(r'[;\s]+'))
+      : t.split(RegExp(r',\s*|\s+'));
+  final out = <double>[];
+  for (final tok in tokens) {
+    if (tok.trim().isEmpty) continue;
+    final v = readNumber(tok.trim().replaceAll(',', '.'));
+    if (v == null) return null;
+    out.add(v);
+  }
+  return out;
+}
+
 class _StatisticsScreenState extends State<StatisticsScreen> {
-  String _mode = '2d';
-  int _n = 5;
-  int _nClasses = 4;
-
-  late List<TextEditingController> _xCtrls;
-  late List<TextEditingController> _yCtrls;
-  late List<TextEditingController> _aCtrls;
-  late List<TextEditingController> _bCtrls;
-  late List<TextEditingController> _niCtrls;
-
-  final _seriesCtrl = TextEditingController();
-  String _result = '';
-  String _steps = '';
+  /// Calcul de l'exemple à l'ouverture (sans l'ajouter à l'historique).
+  bool _auto = false;
 
   @override
   void initState() {
     super.initState();
-    _rebuildXy();
-    _rebuildGrouped();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _auto = true;
+      _run();
+      _auto = false;
+    });
   }
 
-  void _rebuildXy() {
-    _xCtrls = List.generate(_n, (i) => TextEditingController(text: '${i + 1}'));
-    _yCtrls = List.generate(
-        _n, (i) => TextEditingController(text: '${(i + 1) * 2}'));
-  }
-
-  void _rebuildGrouped() {
-    _aCtrls = List.generate(
-        _nClasses, (i) => TextEditingController(text: '${i * 10}'));
-    _bCtrls = List.generate(
-        _nClasses, (i) => TextEditingController(text: '${(i + 1) * 10}'));
-    _niCtrls = List.generate(
-        _nClasses, (i) => TextEditingController(text: '${5 + i * 2}'));
-  }
+  int _tab = 0;
+  final _values = TextEditingController(text: '12, 15, 11, 18, 15, 14, 20, 15, 13, 17');
+  final _counts = TextEditingController();
+  final _classes = TextEditingController(text: '0-10: 4\n10-20: 9\n20-30: 15\n30-40: 8\n40-50: 4');
+  final _x = TextEditingController(text: '1, 2, 3, 4, 5, 6, 7, 8');
+  final _y = TextEditingController(text: '2.1, 3.9, 6.2, 7.8, 10.1, 12.2, 13.8, 16.1');
+  final _predictAt = TextEditingController();
+  RegressionKind _kind = RegressionKind.linear;
+  Widget? _out;
+  String? _error;
 
   @override
   void dispose() {
-    for (final c in [..._xCtrls, ..._yCtrls, ..._aCtrls, ..._bCtrls, ..._niCtrls]) {
+    for (final c in [_values, _counts, _classes, _x, _y, _predictAt]) {
       c.dispose();
     }
-    _seriesCtrl.dispose();
     super.dispose();
   }
 
-  String _fmt(double v) => MathLibrary.format(v);
+  String _f(double v) => formatNumber(v, digits: 8);
 
-  double? _parse(String s) {
-    final t = s.trim().replaceAll(',', '.').replaceAll(' ', '');
-    if (t.isEmpty) return null;
-    if (t.contains('/')) {
-      final p = t.split('/');
-      if (p.length == 2) {
-        final a = double.tryParse(p[0]);
-        final b = double.tryParse(p[1]);
-        if (a != null && b != null && b != 0) return a / b;
-      }
-    }
-    return double.tryParse(t);
-  }
-
-  void _resizeXy(int n) {
+  void _run() {
+    final fr = context.read<Settings>().fr;
     setState(() {
-      for (final c in [..._xCtrls, ..._yCtrls]) {
-        c.dispose();
+      _error = null;
+      _out = null;
+      try {
+        switch (_tab) {
+          case 0:
+            _one(fr);
+          case 1:
+            _grouped(fr);
+          case 2:
+            _two(fr);
+        }
+      } on ArgumentError catch (e) {
+        _error = '${e.message}';
       }
-      _n = n.clamp(2, 30);
-      _rebuildXy();
-      _result = '';
-      _steps = '';
     });
   }
 
-  void _resizeGrouped(int n) {
-    setState(() {
-      for (final c in [..._aCtrls, ..._bCtrls, ..._niCtrls]) {
-        c.dispose();
-      }
-      _nClasses = n.clamp(2, 20);
-      _rebuildGrouped();
-      _result = '';
-      _steps = '';
-    });
-  }
-
-  void _calculate1d(LocaleProvider loc) {
-    final parts = _seriesCtrl.text
-        .trim()
-        .split(RegExp(r'[\s,;]+'))
-        .where((e) => e.isNotEmpty);
-    final values = <double>[];
-    for (final p in parts) {
-      final v = _parse(p);
-      if (v != null) values.add(v);
-    }
-    if (values.isEmpty) {
-      setState(() {
-        _result = loc.t('Aucune donnée valide', 'No valid data');
-        _steps = '';
-      });
+  void _one(bool fr) {
+    final v = parseNumbers(_values.text);
+    if (v == null || v.isEmpty) {
+      _error = fr ? 'Série invalide : séparez les valeurs par des virgules, des espaces ou des points-virgules.' : 'Invalid series: separate values with commas, spaces or semicolons.';
       return;
     }
-    values.sort();
-    final n = values.length;
-    final sum = values.reduce((a, b) => a + b);
-    final mean = sum / n;
-    final median = n.isOdd
-        ? values[n ~/ 2]
-        : (values[n ~/ 2 - 1] + values[n ~/ 2]) / 2;
-    var variance = 0.0;
-    for (final v in values) {
-      variance += (v - mean) * (v - mean);
-    }
-    variance /= n;
-    final std = math.sqrt(variance);
-    setState(() {
-      _result =
-          '${loc.t('Moyenne', 'Mean')} : ${_fmt(mean)}\n${loc.t('Médiane', 'Median')} : ${_fmt(median)}\nσ = ${_fmt(std)}';
-      _steps =
-          'n = $n\nx̄ = ${_fmt(mean)}\nMed = ${_fmt(median)}\nσ² = ${_fmt(variance)}\nσ = ${_fmt(std)}';
-    });
-  }
-
-  void _calculate2d(LocaleProvider loc) {
-    final xs = <double>[];
-    final ys = <double>[];
-    for (var i = 0; i < _n; i++) {
-      final x = _parse(_xCtrls[i].text);
-      final y = _parse(_yCtrls[i].text);
-      if (x == null || y == null) continue;
-      xs.add(x);
-      ys.add(y);
-    }
-    if (xs.length < 2) {
-      setState(() {
-        _result = loc.t('Au moins 2 couples valides', 'At least 2 valid pairs');
-        _steps = '';
-      });
-      return;
-    }
-    final out = RegressionService.analyze(xs, ys, french: loc.isFrench);
-    setState(() {
-      _result = out.summary;
-      _steps = out.steps;
-    });
-  }
-
-  void _calculateGrouped(LocaleProvider loc) {
-    final a = <double>[];
-    final b = <double>[];
-    final ni = <double>[];
-    for (var i = 0; i < _nClasses; i++) {
-      final ai = _parse(_aCtrls[i].text);
-      final bi = _parse(_bCtrls[i].text);
-      final n = _parse(_niCtrls[i].text);
-      if (ai == null || bi == null || n == null) continue;
-      if (bi <= ai || n < 0) continue;
-      a.add(ai);
-      b.add(bi);
-      ni.add(n);
-    }
-    if (a.length < 2) {
-      setState(() {
-        _result = loc.t(
-            'Au moins 2 classes valides [a ; b[',
-            'At least 2 valid classes [a ; b[');
-        _steps = '';
-      });
-      return;
-    }
-    final k = a.length;
-    final c = List<double>.generate(k, (i) => (a[i] + b[i]) / 2);
-    final w = List<double>.generate(k, (i) => b[i] - a[i]);
-    final N = ni.reduce((x, y) => x + y);
-    if (N <= 0) {
-      setState(() {
-        _result = loc.t('Effectif total nul', 'Total frequency is zero');
-        _steps = '';
-      });
-      return;
-    }
-    final nici = List<double>.generate(k, (i) => ni[i] * c[i]);
-    final nici2 = List<double>.generate(k, (i) => ni[i] * c[i] * c[i]);
-    final fi = List<double>.generate(k, (i) => ni[i] / N);
-    final dens = List<double>.generate(k, (i) => w[i] > 0 ? ni[i] / w[i] : double.nan);
-    final ecc = List<double>.filled(k, 0);
-    final ecd = List<double>.filled(k, 0);
-    ecc[0] = ni[0];
-    for (var i = 1; i < k; i++) {
-      ecc[i] = ecc[i - 1] + ni[i];
-    }
-    ecd[k - 1] = ni[k - 1];
-    for (var i = k - 2; i >= 0; i--) {
-      ecd[i] = ecd[i + 1] + ni[i];
-    }
-    final fec = ecc.map((e) => e / N).toList();
-    final fcd = ecd.map((e) => e / N).toList();
-    final mean = nici.reduce((x, y) => x + y) / N;
-    final variance = nici2.reduce((x, y) => x + y) / N - mean * mean;
-    final std = math.sqrt(variance.abs());
-    final half = N / 2;
-    var medIdx = 0;
-    for (var i = 0; i < k; i++) {
-      if (ecc[i] >= half) {
-        medIdx = i;
-        break;
+    List<double>? w;
+    if (_counts.text.trim().isNotEmpty) {
+      w = parseNumbers(_counts.text);
+      if (w == null || w.length != v.length) {
+        _error = fr ? 'Il faut autant d\'effectifs (${w?.length ?? 0}) que de valeurs (${v.length}).' : 'Counts (${w?.length ?? 0}) must match values (${v.length}).';
+        return;
+      }
+      if (w.any((x) => x < 0)) {
+        _error = fr ? 'Les effectifs doivent être positifs.' : 'Counts must be non-negative.';
+        return;
       }
     }
-    final fPrev = medIdx == 0 ? 0.0 : ecc[medIdx - 1];
-    final median = a[medIdx] + ((half - fPrev) / ni[medIdx]) * w[medIdx];
-    var modIdx = 0;
-    for (var i = 1; i < k; i++) {
-      final di = dens[i].isFinite ? dens[i] : ni[i];
-      final d0 = dens[modIdx].isFinite ? dens[modIdx] : ni[modIdx];
-      if (di > d0) modIdx = i;
-    }
-    final f1 = modIdx > 0 ? ni[modIdx - 1] : 0.0;
-    final f2 = modIdx < k - 1 ? ni[modIdx + 1] : 0.0;
-    final fm = ni[modIdx];
-    final denom = (fm - f1) + (fm - f2);
-    final mode = denom.abs() > 1e-12
-        ? a[modIdx] + ((fm - f1) / denom) * w[modIdx]
-        : c[modIdx];
-    final buf = StringBuffer();
-    buf.writeln('N = ${_fmt(N)}');
-    for (var i = 0; i < k; i++) {
-      buf.writeln(
-          '[${_fmt(a[i])} ; ${_fmt(b[i])}[  c=${_fmt(c[i])}  n=${_fmt(ni[i])}  '
-          'nc=${_fmt(nici[i])}  nc²=${_fmt(nici2[i])}  ECC=${_fmt(ecc[i])}  FEC=${_fmt(fec[i])}');
-    }
-    buf.writeln('x̄=${_fmt(mean)}  Med≈${_fmt(median)}  Mode≈${_fmt(mode)}  σ=${_fmt(std)}');
-    buf.writeln('G(${_fmt(mean)} ; 0)');
-    setState(() {
-      _result =
-          'x̄=${_fmt(mean)}\nMed≈${_fmt(median)}\nMode≈${_fmt(mode)}\nG(${_fmt(mean)} ; 0)';
-      _steps = buf.toString();
-    });
+    final d = describe(v, w);
+    if (!_auto) context.read<HistoryStore>().add('statistics', _values.text, 'x̄ = ${_f(d.mean)}, σ = ${_f(d.sd)}');
+    _out = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _descriptiveCard(d, fr),
+        SectionCard(
+          title: fr ? 'Diagramme en boîte' : 'Box plot',
+          child: SizedBox(height: 110, child: CustomPaint(painter: _BoxPainter(d, Theme.of(context)))),
+        ),
+        SectionCard(
+          title: fr ? 'Diagramme en bâtons' : 'Bar chart',
+          child: SizedBox(height: 200, child: CustomPaint(painter: _BarsPainter(v, w, Theme.of(context)))),
+        ),
+      ],
+    );
   }
 
-  void _calculate() {
-    final loc = context.read<LocaleProvider>();
-    switch (_mode) {
-      case '1d':
-        _calculate1d(loc);
-        break;
-      case '2d':
-        _calculate2d(loc);
-        break;
-      default:
-        _calculateGrouped(loc);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final loc = context.watch<LocaleProvider>();
-    return Scaffold(
-      appBar: AppBar(title: Text(loc.t('Statistiques', 'Statistics'))),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+  Widget _descriptiveCard(Descriptive d, bool fr, {String? extraLabel, String? extraValue}) {
+    return SectionCard(
+      title: fr ? 'Indicateurs' : 'Summary',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SegmentedButton<String>(
-            segments: [
-              ButtonSegment(value: '1d', label: Text(loc.t('Série', 'Series'))),
-              ButtonSegment(value: '2d', label: Text(loc.t('x / y', 'x / y'))),
-              ButtonSegment(
-                  value: 'grouped', label: Text(loc.t('Groupées', 'Grouped'))),
-            ],
-            selected: {_mode},
-            onSelectionChanged: (s) => setState(() {
-              _mode = s.first;
-              _result = '';
-              _steps = '';
-            }),
-          ),
-          const SizedBox(height: 16),
-          if (_mode == '1d')
-            TextField(
-              controller: _seriesCtrl,
-              maxLines: 3,
-              decoration: InputDecoration(
-                labelText: loc.t('Données', 'Data'),
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
-            )
-          else if (_mode == '2d') ...[
-            Row(children: [
-              Text(loc.t('Lignes : ', 'Rows: ')),
-              DropdownButton<int>(
-                value: _n,
-                items: [2, 3, 4, 5, 6, 8, 10]
-                    .map((e) => DropdownMenuItem(value: e, child: Text('$e')))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) _resizeXy(v);
-                },
-              ),
-            ]),
-            ...List.generate(_n, (i) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _xCtrls[i],
-                      decoration: InputDecoration(
-                        isDense: true,
-                        labelText: 'x${i + 1}',
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _yCtrls[i],
-                      decoration: InputDecoration(
-                        isDense: true,
-                        labelText: 'y${i + 1}',
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ]),
-              );
-            }),
-          ] else ...[
-            Row(children: [
-              Text(loc.t('Classes : ', 'Classes: ')),
-              DropdownButton<int>(
-                value: _nClasses,
-                items: [2, 3, 4, 5, 6, 8, 10]
-                    .map((e) => DropdownMenuItem(value: e, child: Text('$e')))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) _resizeGrouped(v);
-                },
-              ),
-            ]),
-            ...List.generate(_nClasses, (i) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _aCtrls[i],
-                      decoration: InputDecoration(
-                          isDense: true,
-                          labelText: 'a${i + 1}',
-                          border: const OutlineInputBorder()),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: TextField(
-                      controller: _bCtrls[i],
-                      decoration: InputDecoration(
-                          isDense: true,
-                          labelText: 'b${i + 1}',
-                          border: const OutlineInputBorder()),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: TextField(
-                      controller: _niCtrls[i],
-                      decoration: InputDecoration(
-                          isDense: true,
-                          labelText: 'n${i + 1}',
-                          border: const OutlineInputBorder()),
-                    ),
-                  ),
-                ]),
-              );
-            }),
+          ResultRow(label: fr ? 'Effectif N' : 'Count N', value: '${d.n}'),
+          ResultRow(label: fr ? 'Moyenne x̄' : 'Mean x̄', value: _f(d.mean), emphasize: true),
+          ResultRow(label: fr ? 'Médiane' : 'Median', value: _f(d.median)),
+          if (extraLabel != null) ResultRow(label: extraLabel, value: extraValue!),
+          ResultRow(label: 'Q1 / Q3', value: '${_f(d.q1)} / ${_f(d.q3)}'),
+          ResultRow(label: fr ? 'Écart interquartile' : 'IQR', value: _f(d.iqr)),
+          ResultRow(label: 'Min / Max', value: '${_f(d.min)} / ${_f(d.max)}'),
+          ResultRow(label: fr ? 'Étendue' : 'Range', value: _f(d.range)),
+          ResultRow(label: fr ? 'Mode(s)' : 'Mode(s)', value: d.modes.isEmpty ? (fr ? 'aucun' : 'none') : d.modes.map(_f).join(' ; ')),
+          ResultRow(label: fr ? 'Variance V' : 'Variance V', value: _f(d.variance)),
+          ResultRow(label: fr ? 'Écart type σ' : 'Std dev σ', value: _f(d.sd)),
+          ResultRow(label: fr ? 'Écart type s (n−1)' : 'Sample sd s (n−1)', value: d.sampleSd.isNaN ? '—' : _f(d.sampleSd)),
+          ResultRow(label: fr ? 'Somme Σx' : 'Sum Σx', value: _f(d.sum)),
+          ResultRow(label: fr ? 'Coef. de variation' : 'Coef. of variation', value: d.cv.isNaN ? '—' : '${formatNumber(d.cv * 100, digits: 4)} %'),
+          if (d.n >= 2 && !d.sampleSd.isNaN) ...[
+            const Divider(),
+            () {
+              final (lo, hi) = meanInterval(d.mean, d.sampleSd, d.n);
+              return ResultRow(label: fr ? 'IC 95 % de la moyenne' : '95 % CI of the mean', value: '[${_f(lo)} ; ${_f(hi)}]');
+            }(),
           ],
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _calculate,
-            icon: const Icon(Icons.calculate),
-            label: Text(loc.t('Calculer', 'Compute')),
-            style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(48)),
-          ),
-          if (_result.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Text(_result,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, height: 1.5, fontSize: 15)),
-              ),
-            ).animate().fadeIn(),
-            const SizedBox(height: 10),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(loc.t('Détails', 'Details'),
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    SelectableText(_steps,
-                        style: const TextStyle(height: 1.4, fontSize: 12)),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          Text(fr ? 'Quartiles selon la convention française (plus petite valeur couvrant 25 % / 75 % de l\'effectif).' : 'Quartiles use the French convention (smallest value covering 25 % / 75 % of the count).',
+              style: Theme.of(context).textTheme.bodySmall),
         ],
       ),
     );
+  }
+
+  void _grouped(bool fr) {
+    final classes = <(double, double)>[];
+    final counts = <double>[];
+    for (final line in _classes.text.split('\n')) {
+      final l = line.trim();
+      if (l.isEmpty) continue;
+      final mm = RegExp(r'^[\[\]]?\s*(-?[\d.,]+)\s*(?:-|;|à|to)\s*(-?[\d.,]+)\s*[\[\]]?\s*[:=]\s*([\d.,]+)$').firstMatch(l);
+      if (mm == null) {
+        _error = fr ? 'Ligne invalide : « $l ». Format attendu : « 10-20: 9 » ou « [10;20[ : 9 ».' : 'Invalid line: “$l”. Expected “10-20: 9” or “[10;20[ : 9”.';
+        return;
+      }
+      final a = double.parse(mm[1]!.replaceAll(',', '.')), b = double.parse(mm[2]!.replaceAll(',', '.'));
+      if (b <= a) {
+        _error = fr ? 'Classe vide ou inversée : « $l ».' : 'Empty or reversed class: “$l”.';
+        return;
+      }
+      classes.add((a, b));
+      counts.add(double.parse(mm[3]!.replaceAll(',', '.')));
+    }
+    if (classes.isEmpty) {
+      _error = fr ? 'Aucune classe saisie.' : 'No class entered.';
+      return;
+    }
+    final g = describeGrouped(classes, counts);
+    final mc = classes[g.modalClass];
+    _out = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _descriptiveCard(g.byCenters, fr,
+            extraLabel: fr ? 'Médiane (interpolée)' : 'Median (interpolated)', extraValue: _f(g.interpolatedMedian)),
+        SectionCard(
+          title: fr ? 'Classe modale' : 'Modal class',
+          child: Text('[${_f(mc.$1)} ; ${_f(mc.$2)}[', style: Theme.of(context).textTheme.titleMedium),
+        ),
+        SectionCard(
+          title: fr ? 'Histogramme' : 'Histogram',
+          child: SizedBox(height: 200, child: CustomPaint(painter: _HistPainter(classes, counts, Theme.of(context)))),
+        ),
+      ],
+    );
+  }
+
+  void _two(bool fr) {
+    final x = parseNumbers(_x.text), y = parseNumbers(_y.text);
+    if (x == null || y == null || x.isEmpty) {
+      _error = fr ? 'Listes invalides.' : 'Invalid lists.';
+      return;
+    }
+    if (x.length != y.length) {
+      _error = fr ? 'x a ${x.length} valeurs mais y en a ${y.length}.' : 'x has ${x.length} values but y has ${y.length}.';
+      return;
+    }
+    if (x.length < 2) {
+      _error = fr ? 'Au moins 2 points sont nécessaires.' : 'At least 2 points are needed.';
+      return;
+    }
+    final all = <Regression>[];
+    for (final k in RegressionKind.values) {
+      final r = regress(x, y, k);
+      if (r != null) all.add(r);
+    }
+    final sel = all.where((r) => r.kind == _kind).firstOrNull;
+    final best = all.where((r) => r.kind != RegressionKind.mayer).fold<Regression?>(null, (b, r) => b == null || r.r2 > b.r2 + 1e-9 ? r : b);
+    final cov = covariance(x, y);
+    final pAt = readNumber(_predictAt.text);
+    if (sel != null && !_auto) context.read<HistoryStore>().add('statistics', 'regression ${_kind.name}', sel.formula);
+    _out = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionCard(
+          title: fr ? 'Ajustement' : 'Fit',
+          trailing: sel == null
+              ? null
+              : TextButton.icon(
+                  onPressed: () => openInGraph(context, [
+                    'y = ${sel.expression}',
+                    for (var i = 0; i < m.min(x.length, 60); i++) '(${x[i]}, ${y[i]})',
+                  ]),
+                  icon: const Icon(Icons.show_chart_rounded),
+                  label: Text(fr ? 'Grapheur' : 'Grapher'),
+                ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (sel == null)
+                ErrorNote(fr ? 'Ce modèle ne s\'applique pas à ces données.' : 'This model does not apply to these data.',
+                    hint: fr ? 'Les modèles exponentiel/puissance/log exigent des valeurs strictement positives.' : 'Exponential/power/log models need strictly positive values.')
+              else ...[
+                ResultRow(label: fr ? 'Équation' : 'Equation', value: sel.formula, emphasize: true),
+                ResultRow(label: 'R²', value: formatNumber(sel.r2, digits: 6)),
+                if (sel.r != null) ResultRow(label: fr ? 'Corrélation r' : 'Correlation r', value: formatNumber(sel.r!, digits: 6)),
+                if (pAt != null) ResultRow(label: fr ? 'Prévision y(${_f(pAt)})' : 'Prediction y(${_f(pAt)})', value: _f(sel.predict(pAt))),
+              ],
+              ResultRow(label: fr ? 'Covariance' : 'Covariance', value: _f(cov)),
+              if (best != null)
+                Text('${fr ? 'Meilleur modèle (R²)' : 'Best model (R²)'} : ${_kindName(best.kind, fr)} — R² = ${formatNumber(best.r2, digits: 5)}',
+                    style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+        SectionCard(
+          title: fr ? 'Nuage de points' : 'Scatter plot',
+          child: SizedBox(height: 260, child: CustomPaint(painter: _ScatterPainter(x, y, sel?.predict, Theme.of(context)))),
+        ),
+        SectionCard(
+          title: fr ? 'Comparaison des modèles' : 'Model comparison',
+          child: Column(children: [
+            for (final r in all)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(_kindName(r.kind, fr)),
+                subtitle: Text(r.formula),
+                trailing: Text('R² = ${formatNumber(r.r2, digits: 4)}'),
+                selected: r.kind == _kind,
+                onTap: () {
+                  _kind = r.kind;
+                  _run();
+                },
+              ),
+          ]),
+        ),
+      ],
+    );
+  }
+
+  String _kindName(RegressionKind k, bool fr) => switch (k) {
+        RegressionKind.linear => fr ? 'Affine (moindres carrés)' : 'Linear (least squares)',
+        RegressionKind.mayer => fr ? 'Affine (méthode de Mayer)' : 'Linear (Mayer method)',
+        RegressionKind.quadratic => fr ? 'Polynomiale degré 2' : 'Quadratic',
+        RegressionKind.cubic => fr ? 'Polynomiale degré 3' : 'Cubic',
+        RegressionKind.exponential => fr ? 'Exponentielle' : 'Exponential',
+        RegressionKind.power => fr ? 'Puissance' : 'Power',
+        RegressionKind.logarithmic => fr ? 'Logarithmique' : 'Logarithmic',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final fr = isFr(context);
+    return ModuleScaffold(
+      title: fr ? 'Statistiques' : 'Statistics',
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SegmentedButton<int>(
+            segments: [
+              ButtonSegment(value: 0, label: Text(fr ? '1 variable' : '1 variable')),
+              ButtonSegment(value: 1, label: Text(fr ? 'Classes' : 'Classes')),
+              ButtonSegment(value: 2, label: Text(fr ? '2 variables' : '2 variables')),
+            ],
+            selected: {_tab},
+            onSelectionChanged: (v) => setState(() {
+              _tab = v.first;
+              _out = null;
+              _error = null;
+            }),
+          ),
+          const SizedBox(height: 12),
+          SectionCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_tab == 0) ...[
+                  TextField(controller: _values, maxLines: 3, minLines: 1, decoration: InputDecoration(labelText: fr ? 'Valeurs xᵢ' : 'Values xᵢ')),
+                  const SizedBox(height: 12),
+                  TextField(controller: _counts, maxLines: 2, minLines: 1, decoration: InputDecoration(labelText: fr ? 'Effectifs nᵢ (optionnel)' : 'Counts nᵢ (optional)')),
+                ],
+                if (_tab == 1)
+                  TextField(
+                    controller: _classes,
+                    maxLines: 8,
+                    minLines: 3,
+                    decoration: InputDecoration(labelText: fr ? 'Classes : « a-b: effectif » par ligne' : 'Classes: “a-b: count” per line'),
+                  ),
+                if (_tab == 2) ...[
+                  TextField(controller: _x, maxLines: 2, minLines: 1, decoration: const InputDecoration(labelText: 'x')),
+                  const SizedBox(height: 12),
+                  TextField(controller: _y, maxLines: 2, minLines: 1, decoration: const InputDecoration(labelText: 'y')),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    Expanded(
+                      child: DropdownButtonFormField<RegressionKind>(
+                        isExpanded: true,
+                        key: ValueKey(_kind),
+                        initialValue: _kind,
+                        decoration: InputDecoration(labelText: fr ? 'Modèle' : 'Model'),
+                        items: [for (final k in RegressionKind.values) DropdownMenuItem(value: k, child: Text(_kindName(k, fr)))],
+                        onChanged: (k) => setState(() => _kind = k!),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(width: 140, child: NumField(label: fr ? 'Prévoir en x =' : 'Predict at x =', controller: _predictAt)),
+                  ]),
+                ],
+                const SizedBox(height: 12),
+                FilledButton.icon(onPressed: _run, icon: const Icon(Icons.play_arrow_rounded), label: Text(fr ? 'Calculer' : 'Compute')),
+              ],
+            ),
+          ),
+          if (_error != null) ErrorNote(_error!),
+          ?_out,
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- graphiques
+abstract class _ChartPainter extends CustomPainter {
+  final ThemeData theme;
+  _ChartPainter(this.theme);
+  Color get accent => theme.colorScheme.primary;
+  Color get ink => theme.colorScheme.onSurfaceVariant;
+
+  void text(Canvas c, String s, Offset at, {bool center = false, double size = 11}) {
+    final tp = TextPainter(text: TextSpan(text: s, style: TextStyle(color: ink, fontSize: size)), textDirection: TextDirection.ltr)..layout();
+    tp.paint(c, center ? at - Offset(tp.width / 2, 0) : at);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+}
+
+class _BoxPainter extends _ChartPainter {
+  final Descriptive d;
+  _BoxPainter(this.d, super.theme);
+
+  @override
+  void paint(Canvas c, Size s) {
+    final lo = d.min, hi = d.max == d.min ? d.min + 1 : d.max;
+    double x(double v) => 20 + (v - lo) / (hi - lo) * (s.width - 40);
+    final y = s.height / 2 - 10;
+    final p = Paint()
+      ..color = accent
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    c.drawLine(Offset(x(d.min), y), Offset(x(d.q1), y), p);
+    c.drawLine(Offset(x(d.q3), y), Offset(x(d.max), y), p);
+    c.drawRect(Rect.fromLTRB(x(d.q1), y - 22, x(d.q3), y + 22), Paint()..color = accent.withValues(alpha: 0.15));
+    c.drawRect(Rect.fromLTRB(x(d.q1), y - 22, x(d.q3), y + 22), p);
+    c.drawLine(Offset(x(d.median), y - 22), Offset(x(d.median), y + 22), p..strokeWidth = 3);
+    for (final v in [d.min, d.max]) {
+      c.drawLine(Offset(x(v), y - 10), Offset(x(v), y + 10), p..strokeWidth = 2);
+    }
+    c.drawCircle(Offset(x(d.mean), y), 4, Paint()..color = const Color(0xFFD9473A));
+    for (final (v, l) in [(d.min, 'min'), (d.q1, 'Q1'), (d.median, 'Me'), (d.q3, 'Q3'), (d.max, 'max')]) {
+      text(c, '$l\n${formatNumber(v, digits: 4)}', Offset(x(v), y + 26), center: true);
+    }
+  }
+}
+
+class _BarsPainter extends _ChartPainter {
+  final List<double> v;
+  final List<double>? w;
+  _BarsPainter(this.v, this.w, super.theme);
+
+  @override
+  void paint(Canvas c, Size s) {
+    final freq = <double, double>{};
+    for (var i = 0; i < v.length; i++) {
+      freq[v[i]] = (freq[v[i]] ?? 0) + (w?[i] ?? 1);
+    }
+    final keys = freq.keys.toList()..sort();
+    if (keys.isEmpty) return;
+    final maxF = freq.values.reduce(m.max);
+    final lo = keys.first, hi = keys.length == 1 ? keys.first + 1 : keys.last;
+    double x(double k) => 24 + (k - lo) / (hi - lo) * (s.width - 48);
+    final base = s.height - 22;
+    c.drawLine(Offset(10, base), Offset(s.width - 10, base), Paint()..color = ink);
+    for (final k in keys) {
+      final h = freq[k]! / maxF * (base - 16);
+      c.drawLine(Offset(x(k), base), Offset(x(k), base - h), Paint()
+        ..color = accent
+        ..strokeWidth = m.max(3, m.min(18, (s.width - 48) / keys.length * 0.5)));
+      if (keys.length <= 24) text(c, formatNumber(k, digits: 4), Offset(x(k), base + 4), center: true);
+      text(c, formatNumber(freq[k]!, digits: 4), Offset(x(k), base - h - 14), center: true);
+    }
+  }
+}
+
+class _HistPainter extends _ChartPainter {
+  final List<(double, double)> cls;
+  final List<double> counts;
+  _HistPainter(this.cls, this.counts, super.theme);
+
+  @override
+  void paint(Canvas c, Size s) {
+    final lo = cls.map((e) => e.$1).reduce(m.min), hi = cls.map((e) => e.$2).reduce(m.max);
+    final dens = [for (var i = 0; i < cls.length; i++) counts[i] / (cls[i].$2 - cls[i].$1)];
+    final maxD = dens.reduce(m.max);
+    double x(double v) => 20 + (v - lo) / (hi - lo) * (s.width - 40);
+    final base = s.height - 22;
+    for (var i = 0; i < cls.length; i++) {
+      final h = maxD == 0 ? 0.0 : dens[i] / maxD * (base - 16);
+      final r = Rect.fromLTRB(x(cls[i].$1), base - h, x(cls[i].$2), base);
+      c.drawRect(r, Paint()..color = accent.withValues(alpha: 0.25));
+      c.drawRect(r, Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5);
+      text(c, formatNumber(counts[i], digits: 4), Offset(r.center.dx, base - h - 14), center: true);
+      text(c, formatNumber(cls[i].$1, digits: 4), Offset(x(cls[i].$1), base + 4), center: true);
+    }
+    text(c, formatNumber(cls.last.$2, digits: 4), Offset(x(cls.last.$2), base + 4), center: true);
+  }
+}
+
+class _ScatterPainter extends _ChartPainter {
+  final List<double> x, y;
+  final double Function(double)? fit;
+  _ScatterPainter(this.x, this.y, this.fit, super.theme);
+
+  @override
+  void paint(Canvas c, Size s) {
+    var x0 = x.reduce(m.min), x1 = x.reduce(m.max), y0 = y.reduce(m.min), y1 = y.reduce(m.max);
+    final dx = (x1 - x0) == 0 ? 1 : (x1 - x0), dy = (y1 - y0) == 0 ? 1 : (y1 - y0);
+    x0 -= dx * 0.08;
+    x1 += dx * 0.08;
+    y0 -= dy * 0.12;
+    y1 += dy * 0.12;
+    Offset at(double a, double b) => Offset(36 + (a - x0) / (x1 - x0) * (s.width - 48), s.height - 24 - (b - y0) / (y1 - y0) * (s.height - 36));
+    final axis = Paint()..color = ink;
+    c.drawLine(Offset(36, s.height - 24), Offset(s.width - 8, s.height - 24), axis);
+    c.drawLine(const Offset(36, 8), Offset(36, s.height - 24), axis);
+    text(c, formatNumber(x0 + dx * 0.08, digits: 4), Offset(at(x0 + dx * 0.08, y0).dx, s.height - 20), center: true);
+    text(c, formatNumber(x1 - dx * 0.08, digits: 4), Offset(at(x1 - dx * 0.08, y0).dx, s.height - 20), center: true);
+    text(c, formatNumber(y1 - dy * 0.12, digits: 4), Offset(0, at(x0, y1 - dy * 0.12).dy - 6));
+    text(c, formatNumber(y0 + dy * 0.12, digits: 4), Offset(0, at(x0, y0 + dy * 0.12).dy - 6));
+    if (fit != null) {
+      final path = Path();
+      var started = false;
+      for (var i = 0; i <= 200; i++) {
+        final a = x0 + (x1 - x0) * i / 200;
+        final b = fit!(a);
+        if (!b.isFinite) {
+          started = false;
+          continue;
+        }
+        final p = at(a, b.clamp(y0 - 10 * dy, y1 + 10 * dy));
+        if (!started) {
+          path.moveTo(p.dx, p.dy);
+          started = true;
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+      }
+      c.save();
+      c.clipRect(Rect.fromLTRB(36, 0, s.width, s.height - 24));
+      c.drawPath(path, Paint()
+        ..color = const Color(0xFFD9473A)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2);
+      c.restore();
+    }
+    for (var i = 0; i < x.length; i++) {
+      c.drawCircle(at(x[i], y[i]), 4.5, Paint()..color = accent);
+    }
   }
 }

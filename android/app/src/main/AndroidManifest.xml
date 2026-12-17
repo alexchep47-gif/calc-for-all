@@ -1,9 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Scanner : photo d'un exercice, analysée sur l'appareil (ML Kit) -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
-        android:label="Calc For All"
+        android:label="Calc for all"
         android:name="${applicationName}"
-        android:icon="@drawable/cfa_logo">
+        android:icon="@drawable/cfa_logo"
+        android:allowBackup="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

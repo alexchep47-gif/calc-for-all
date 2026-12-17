@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../../core/routes/app_routes.dart';
-import '../../data/services/calculator_service.dart';
-import '../../data/services/math_library.dart';
-import '../../data/services/math_pretty.dart';
-import '../../data/services/ocr_service.dart';
-import '../../data/storage/local_storage.dart';
 
-/// Calculatrice scientifique — ⁿ√ simplifiée, Mode, Shift, virgule
+import '../../core/history.dart';
+import '../../core/modules.dart';
+import '../../core/settings.dart';
+import '../../math/printer.dart';
+import '../../widgets/common.dart';
+import '../../widgets/math_keyboard.dart';
+import 'calc_engine.dart';
+
+/// Calculatrice scientifique : résultat en direct, formes exactes,
+/// mémoire de variables, ans, historique de session.
 class CalculatorScreen extends StatefulWidget {
   const CalculatorScreen({super.key});
 
@@ -16,512 +19,351 @@ class CalculatorScreen extends StatefulWidget {
   State<CalculatorScreen> createState() => _CalculatorScreenState();
 }
 
+class _Tape {
+  final String input;
+  final CalcResult r;
+  _Tape(this.input, this.r);
+}
+
 class _CalculatorScreenState extends State<CalculatorScreen> {
-  final CalculatorService _service = CalculatorService();
-  String _expression = '';
-  String _result = '0';
-  bool _justCalculated = false;
-  bool _shift = false;
-  final OcrService _ocrService = OcrService();
-  String _angleMode = 'rad';
-  String _displayMode = 'norm';
+  final _ctrl = TextEditingController();
+  final _focus = FocusNode();
+  final _engine = CalcEngine();
+  final _scroll = ScrollController();
+  final List<_Tape> _tape = [];
+  CalcResult _live = const CalcResult();
+  bool _showExact = true;
+  bool _argsRead = false;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final args = ModalRoute.of(context)?.settings.arguments;
-      if (args is String && args.trim().isNotEmpty) {
-        final expr = args.trim();
-        setState(() {
-          _expression = expr;
-          _result = _service.evaluate(expr);
-          _justCalculated = true;
-        });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_argsRead) {
+      _argsRead = true;
+      final a = ModalRoute.of(context)?.settings.arguments;
+      if (a is String && a.isNotEmpty) {
+        _ctrl.text = a;
+        _ctrl.selection = TextSelection.collapsed(offset: a.length);
+        _update();
       }
-    });
+      _showExact = context.read<Settings>().exactResults;
+    }
   }
 
-  Future<void> _scanExpression() async {
-    final expression = await _ocrService.recognizeExpression();
-    if (!mounted) return;
-    if (expression == null || expression.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(
-              'OCR : image illisible. Réessayez avec une photo nette.')));
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _update() {
+    final s = context.read<Settings>();
+    // on n'enregistre pas l'affectation pendant la saisie
+    final saved = Map<String, double>.from(_engine.vars);
+    final r = _engine.run(_ctrl.text, degrees: s.degrees, digits: s.digits);
+    _engine.vars
+      ..clear()
+      ..addAll(saved);
+    setState(() => _live = r);
+  }
+
+  void _submit() {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) return;
+    final s = context.read<Settings>();
+    final r = _engine.run(text, degrees: s.degrees, digits: s.digits);
+    if (r.error != null) {
+      setState(() => _live = r);
+      if (s.haptics) HapticFeedback.heavyImpact();
       return;
     }
-    final res = _service.evaluate(expression);
+    if (r.value != null) _engine.ans = r.value;
+    final main = r.main(_showExact);
+    context.read<HistoryStore>().add('calculator', text, main);
     setState(() {
-      _expression = expression;
-      _result = res;
-      _justCalculated = true;
+      _tape.add(_Tape(text, r));
+      _ctrl.clear();
+      _live = const CalcResult();
     });
-  }
-
-  void _onButtonPressed(String value) {
-    HapticFeedback.lightImpact();
-    setState(() {
-      if (_justCalculated &&
-          !_isOperator(value) &&
-          value != '=' &&
-          value != '⌫' &&
-          value != 'a/b' &&
-          value != 'ⁿ√' &&
-          value != 'SHIFT' &&
-          value != 'MODE' &&
-          value != ',') {
-        _expression = '';
-        _justCalculated = false;
-      }
-
-      switch (value) {
-        case 'C':
-          _expression = '';
-          _result = '0';
-          _shift = false;
-          break;
-        case '⌫':
-          if (_expression.isNotEmpty) {
-            _expression = _expression.substring(0, _expression.length - 1);
-          }
-          break;
-        case 'SHIFT':
-          _shift = !_shift;
-          break;
-        case 'MODE':
-          _showModeSheet();
-          break;
-        case ',':
-          _expression += '.';
-          break;
-        case 'ⁿ√':
-          _showNthRootDialog();
-          break;
-        case '=':
-          final res = _service.evaluate(_expression);
-          _result = _formatResult(res);
-          _justCalculated = true;
-          _shift = false;
-          try {
-            context.read<LocalStorage>().addToHistory(
-                  MathPretty.format(_expression),
-                  _result,
-                  module: 'Calculatrice',
-                );
-          } catch (_) {}
-          break;
-        case 'a/b':
-          if (_expression.isEmpty) {
-            _expression = '1/';
-          } else if (!_expression.endsWith('/')) {
-            _expression += '/';
-          }
-          break;
-        case '√':
-          _expression += _shift ? 'cbrt(' : 'sqrt(';
-          _shift = false;
-          break;
-        case 'sec':
-          _expression += 'sec(';
-          _shift = false;
-          break;
-        case 'csc':
-          _expression += 'csc(';
-          _shift = false;
-          break;
-        case 'cot':
-          _expression += 'cot(';
-          _shift = false;
-          break;
-        case 'arsin':
-        case 'arcos':
-        case 'artan':
-        case 'arcotan':
-        case 'sh':
-        case 'ch':
-        case 'th':
-        case 'agsh':
-        case 'agch':
-        case 'agth':
-          _expression += '$value(';
-          _shift = false;
-          break;
-        case 'sin':
-          _expression += _shift ? 'asin(' : 'sin(';
-          _shift = false;
-          break;
-        case 'cos':
-          _expression += _shift ? 'acos(' : 'cos(';
-          _shift = false;
-          break;
-        case 'tan':
-          _expression += _shift ? 'atan(' : 'tan(';
-          _shift = false;
-          break;
-        case 'log':
-          _expression += _shift ? '10^(' : 'log10(';
-          _shift = false;
-          break;
-        case 'ln':
-          _expression += _shift ? 'exp(' : 'ln(';
-          _shift = false;
-          break;
-        case '^':
-          _expression += _shift ? '^(1/' : '^';
-          _shift = false;
-          break;
-        case '×':
-          _expression += '*';
-          break;
-        case '÷':
-          _expression += '/';
-          break;
-        case '−':
-          _expression += '-';
-          break;
-        case 'π':
-          _expression += _shift ? 'tau' : 'pi';
-          _shift = false;
-          break;
-        case '!':
-          _expression += _shift ? 'abs(' : '!';
-          _shift = false;
-          break;
-        default:
-          _expression += value;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(_scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200), curve: Curves.easeInOut);
       }
     });
   }
 
-  void _showNthRootDialog() {
-    final aCtrl = TextEditingController(
-      text: _expression.isEmpty ? '8' : _expression,
-    );
-    final nCtrl = TextEditingController(text: '3');
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Racine n-ième'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: aCtrl,
-              keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true, signed: true),
-              decoration: const InputDecoration(
-                labelText: 'Valeur (a)',
-                border: OutlineInputBorder(),
-                hintText: 'ex: 8',
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nCtrl,
-              keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true, signed: true),
-              decoration: const InputDecoration(
-                labelText: 'Indice n',
-                border: OutlineInputBorder(),
-                hintText: 'ex: 3 → racine cubique',
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Calcule ⁿ√a',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Annuler'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final a = double.tryParse(aCtrl.text.replaceAll(',', '.'));
-              final n = double.tryParse(nCtrl.text.replaceAll(',', '.'));
-              if (a == null || n == null) return;
-              final res = _service.nthRoot(a, n);
-              setState(() {
-                _expression = 'root($a,$n)';
-                _result = res;
-                _justCalculated = true;
-              });
-              try {
-                context.read<LocalStorage>().addToHistory(
-                      'ⁿ√($a) indice $n',
-                      res,
-                      module: 'Calculatrice',
-                    );
-              } catch (_) {}
-              Navigator.pop(ctx);
-            },
-            child: const Text('Calculer'),
-          ),
-        ],
-      ),
-    );
+  void _insert(String t) {
+    final v = _ctrl.value;
+    final sel = v.selection.isValid ? v.selection : TextSelection.collapsed(offset: v.text.length);
+    final nt = v.text.replaceRange(sel.start, sel.end, t);
+    _ctrl.value = TextEditingValue(text: nt, selection: TextSelection.collapsed(offset: sel.start + t.length));
+    _update();
   }
-
-  String _formatResult(String raw) {
-    if (raw == CalculatorService.mathError) return raw;
-    final v = double.tryParse(raw.replaceAll(',', '.'));
-    if (v == null) {
-      // déjà une chaîne formatée ou erreur
-      if (raw.contains('Erreur') || raw.contains('Indéfini')) {
-        return CalculatorService.mathError;
-      }
-      return MathPretty.format(raw);
-    }
-    if (_displayMode == 'sci') {
-      return MathPretty.format(v.toStringAsExponential(6));
-    }
-    if (_displayMode == 'eng') {
-      if (v == 0) return '0';
-      final exp = (MathLibrary.log10(v.abs()) / 3).floor() * 3;
-      final mant = v / MathLibrary.pow(10.0, exp.toDouble());
-      return '${MathLibrary.format(mant)}×10${_sup(exp)}';
-    }
-    return MathLibrary.format(v);
-  }
-
-  String _sup(int n) {
-    const m = {
-      '0': '⁰',
-      '1': '¹',
-      '2': '²',
-      '3': '³',
-      '4': '⁴',
-      '5': '⁵',
-      '6': '⁶',
-      '7': '⁷',
-      '8': '⁸',
-      '9': '⁹',
-      '-': '⁻',
-    };
-    return n.toString().split('').map((c) => m[c] ?? c).join();
-  }
-
-  void _showModeSheet() {
-    showModalBottomSheet(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const ListTile(
-              title: Text('MODE calculatrice',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            const Divider(),
-            const ListTile(title: Text('Angle')),
-            for (final m in [
-              ('deg', 'Degré (DEG)'),
-              ('rad', 'Radian (RAD)'),
-              ('grad', 'Grade (GRAD)'),
-            ])
-              RadioListTile<String>(
-                title: Text(m.$2),
-                value: m.$1,
-                groupValue: _angleMode,
-                onChanged: (v) {
-                  setState(() => _angleMode = v!);
-                  Navigator.pop(ctx);
-                },
-              ),
-            const Divider(),
-            const ListTile(title: Text('Affichage')),
-            for (final m in [
-              ('norm', 'Normal (NORM)'),
-              ('sci', 'Scientifique (SCI)'),
-              ('eng', 'Engineering (ENG)'),
-            ])
-              RadioListTile<String>(
-                title: Text(m.$2),
-                value: m.$1,
-                groupValue: _displayMode,
-                onChanged: (v) {
-                  setState(() => _displayMode = v!);
-                  Navigator.pop(ctx);
-                },
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  bool _isOperator(String v) =>
-      ['+', '−', '×', '÷', '^', '*', '/'].contains(v);
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final s = context.watch<Settings>();
+    final fr = s.fr;
+    final theme = Theme.of(context);
+    final mobile = theme.platform == TargetPlatform.android || theme.platform == TargetPlatform.iOS;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Calculatrice'),
+        title: Text(fr ? 'Calculatrice' : 'Calculator'),
         actions: [
+          if (MediaQuery.sizeOf(context).width >= 480)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('RAD')),
+                  ButtonSegment(value: true, label: Text('DEG')),
+                ],
+                selected: {s.degrees},
+                onSelectionChanged: (v) {
+                  s.setDegrees(v.first);
+                  _update();
+                },
+              ),
+            )
+          else
+            // Petit écran : un seul bouton bascule, même fonction
+            TextButton(
+              onPressed: () {
+                s.setDegrees(!s.degrees);
+                _update();
+              },
+              child: Text(s.degrees ? 'DEG' : 'RAD', style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
           IconButton(
-            icon: const Icon(Icons.functions_rounded),
-            onPressed: () => Navigator.pushNamed(context, AppRoutes.graph),
+            tooltip: fr ? 'Forme exacte / décimale' : 'Exact / decimal',
+            isSelected: _showExact,
+            icon: const Text('≈', style: TextStyle(fontSize: 22)),
+            selectedIcon: const Text('a/b', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            onPressed: () => setState(() => _showExact = !_showExact),
           ),
           IconButton(
+            tooltip: fr ? 'Historique' : 'History',
             icon: const Icon(Icons.history_rounded),
-            tooltip: 'Historique',
-            onPressed: () => Navigator.pushNamed(context, AppRoutes.history),
-          ),
-          IconButton(
-            icon: const Icon(Icons.document_scanner_rounded),
-            tooltip: 'Lire une expression avec l’OCR',
-            onPressed: _scanExpression,
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings_rounded),
-            onPressed: () => Navigator.pushNamed(context, AppRoutes.settings),
+            onPressed: () => Navigator.pushNamed(context, Routes.history),
           ),
         ],
       ),
-      body: Column(
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Column(
+              children: [
+                Expanded(
+                  child: _tape.isEmpty && _engine.vars.isEmpty
+                      ? _emptyHint(fr, theme)
+                      : ListView.builder(
+                          controller: _scroll,
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                          itemCount: _tape.length + (_engine.vars.isEmpty ? 0 : 1),
+                          itemBuilder: (context, i) {
+                            if (i == 0 && _engine.vars.isNotEmpty) return _vars(fr, theme);
+                            final t = _tape[i - (_engine.vars.isEmpty ? 0 : 1)];
+                            return _tapeTile(t, fr, theme);
+                          },
+                        ),
+                ),
+                _inputArea(fr, theme, mobile),
+                MathKeyboard(
+                  controller: _ctrl,
+                  showAns: _engine.ans != null,
+                  onChanged: _update,
+                  onSubmit: _submit,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyHint(bool fr, ThemeData theme) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            Icon(Icons.calculate_outlined, size: 48, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(height: 12),
+            Text(
+              fr
+                  ? 'Saisissez un calcul. Résultats exacts : fractions, racines, π.\nMémoire : « a = 5 » puis « 2a ». Dernier résultat : ans.'
+                  : 'Type a calculation. Exact results: fractions, roots, π.\nMemory: “a = 5” then “2a”. Last result: ans.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 16),
+            ExampleChips(
+              examples: const ['1/3 + 1/6', '√8 + √18', 'sin(π/3)', '(1+i)^8', '10!', '(x+1)^3', 'log_2(1024)', 'nCr(10,3)'],
+              onPick: (e) {
+                _ctrl.text = e;
+                _ctrl.selection = TextSelection.collapsed(offset: e.length);
+                _update();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _vars(bool fr, ThemeData theme) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
         children: [
-          Expanded(
-            flex: 2,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1A1A1A) : Colors.white,
-                borderRadius:
-                    const BorderRadius.vertical(bottom: Radius.circular(24)),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '${_angleMode.toUpperCase()} · ${_displayMode.toUpperCase()}'
-                    '${_shift ? ' · SHIFT' : ''}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: _shift ? Colors.orange : Colors.grey,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    reverse: true,
-                    child: Text(
-                      _expression.isEmpty
-                          ? '0'
-                          : MathPretty.format(_expression),
-                      style:
-                          TextStyle(fontSize: 22, color: Colors.grey.shade600),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    _result,
-                    style: TextStyle(
-                      fontSize: 36,
-                      fontWeight: FontWeight.w700,
-                      color: _result == CalculatorService.mathError
-                          ? Colors.red.shade700
-                          : null,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
+          for (final e in _engine.vars.entries)
+            InputChip(
+              label: Text('${e.key} = ${exactForm(e.value)}'),
+              onPressed: () => _insert(e.key),
+              onDeleted: () => setState(() => _engine.vars.remove(e.key)),
+              deleteButtonTooltipMessage: fr ? 'Oublier' : 'Forget',
             ),
-          ),
-          Expanded(
-            flex: 5,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-              child: Column(
-                children: [
-                  _buildRow(['MODE', 'SHIFT', 'a/b', '÷']),
-                  _buildRow(['7', '8', '9', '×']),
-                  _buildRow(['4', '5', '6', '−']),
-                  _buildRow(['1', '2', '3', '+']),
-                  _buildRow(['0', ',', 'π', '=']),
-                  _buildRow([
-                    _shift ? 'sec' : 'sin',
-                    _shift ? 'csc' : 'cos',
-                    _shift ? 'cot' : 'tan',
-                    '√'
-                  ]),
-                  _buildRow([
-                    _shift ? 'arsin' : 'sh',
-                    _shift ? 'arcos' : 'ch',
-                    _shift ? 'artan' : 'th',
-                    _shift ? 'arcotan' : 'agsh'
-                  ]),
-                  _buildRow([
-                    _shift ? 'agsh' : 'agch',
-                    _shift ? 'agch' : 'agth',
-                    'agth',
-                    'sec'
-                  ]),
-                  _buildRow(['log', 'ln', 'xʸ', 'ⁿ√']),
-                  _buildRow(['(', ')', 'e', '!']),
-                  _buildRow(['C', '⌫', '.', '%']),
-                ],
-              ),
-            ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildRow(List<String> buttons) {
-    return Expanded(
-      child: Row(
-        children: buttons.map((b) {
-          final key = b == 'xʸ' ? '^' : b;
-          final isOp = _isOperator(key) ||
-              key == '=' ||
-              key == 'C' ||
-              key == '⌫' ||
-              key == 'a/b' ||
-              key == 'MODE' ||
-              key == 'SHIFT' ||
-              key == 'ⁿ√';
-          final highlight = key == 'SHIFT' && _shift;
-          return Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(3),
-              child: Material(
-                color: highlight
-                    ? Colors.orange.shade400
-                    : (isOp
-                        ? Theme.of(context).colorScheme.primaryContainer
-                        : Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest),
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => _onButtonPressed(key),
-                  child: Center(
-                    child: Text(
-                      b,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: b.length > 3 ? 12 : 16,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+  Widget _tapeTile(_Tape t, bool fr, ThemeData theme) {
+    final r = t.r;
+    final main = r.main(_showExact);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _insert(r.value != null ? 'ans' : main),
+      onLongPress: () {
+        Clipboard.setData(ClipboardData(text: main));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(fr ? 'Copié !' : 'Copied!')));
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: r.tex != null
+                  ? MathView(
+                      r.assigned != null ? '${r.assigned} = ${r.tex}' : r.tex!,
+                      fallback: t.input,
+                      fontSize: 16,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    )
+                  : Text(t.input),
             ),
-          );
-        }).toList(),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Flexible(
+                  child: SelectableText('= $main',
+                      textAlign: TextAlign.right,
+                      style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
+                ),
+                CopyButton(text: main),
+              ],
+            ),
+            if (_showExact && r.exact != null && r.decimal != null && r.exact != r.decimal && r.symbolic == null)
+              Text('≈ ${r.decimal}', style: theme.textTheme.bodySmall),
+            const Divider(height: 16),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _inputArea(bool fr, ThemeData theme, bool mobile) {
+    final r = _live;
+    final err = r.error;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.enter): _submit,
+              const SingleActivator(LogicalKeyboardKey.numpadEnter): _submit,
+            },
+            child: TextField(
+              controller: _ctrl,
+              focusNode: _focus,
+              autofocus: !mobile,
+              keyboardType: mobile ? TextInputType.none : TextInputType.text,
+              showCursor: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              textAlign: TextAlign.right,
+              style: theme.textTheme.headlineSmall,
+              decoration: InputDecoration(
+                hintText: fr ? 'Calcul…' : 'Expression…',
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                suffixIcon: _ctrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: fr ? 'Effacer' : 'Clear',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () {
+                          _ctrl.clear();
+                          _update();
+                        },
+                      ),
+              ),
+              onChanged: (_) => _update(),
+              onSubmitted: (_) => _submit(),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 150),
+            curve: Curves.easeInOut,
+            child: err != null && _ctrl.text.trim().isNotEmpty
+                ? Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(err.message(fr),
+                        style: TextStyle(color: theme.colorScheme.error, fontSize: 13), textAlign: TextAlign.right),
+                  )
+                : (r.ok
+                    ? Align(
+                        alignment: Alignment.centerRight,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 12,
+                          children: [
+                            Text('= ${r.main(_showExact)}',
+                                style: theme.textTheme.titleLarge?.copyWith(color: theme.colorScheme.primary)),
+                            if (r.periodic != null)
+                              Text(r.periodic!, style: theme.textTheme.bodySmall),
+                            if (r.mixed != null)
+                              Text(r.mixed!, style: theme.textTheme.bodySmall),
+                            if (_showExact && r.exact != null && r.decimal != null && r.exact != r.decimal)
+                              Text('≈ ${r.decimal}', style: theme.textTheme.bodySmall),
+                          ],
+                        ),
+                      )
+                    : const SizedBox(height: 4)),
+          ),
+        ],
       ),
     );
   }

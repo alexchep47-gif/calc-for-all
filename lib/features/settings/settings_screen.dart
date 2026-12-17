@@ -1,160 +1,166 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../core/theme/app_theme.dart';
-import '../../core/constants/app_constants.dart';
-import '../../core/l10n/locale_provider.dart';
+
+import '../../core/history.dart';
+import '../../core/settings.dart';
+import '../../widgets/common.dart';
+import '../onboarding/onboarding.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final themeProvider = context.watch<ThemeProvider>();
-    final localeProvider = context.watch<LocaleProvider>();
-    final isFr = localeProvider.isFrench;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(isFr ? 'Paramètres' : 'Settings'),
-      ),
-      body: ListView(
+    final s = context.watch<Settings>();
+    final fr = s.fr;
+    final theme = Theme.of(context);
+    String themeValue = s.oled ? 'oled' : s.themeMode.name;
+    return ModuleScaffold(
+      title: fr ? 'Réglages' : 'Settings',
+      maxWidth: 720,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ListTile(
-            leading: const Icon(Icons.language),
-            title: Text(isFr ? 'Langue' : 'Language'),
-            subtitle: Text(isFr ? 'Français' : 'English'),
-            trailing: SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'fr', label: Text('FR')),
-                ButtonSegment(value: 'en', label: Text('EN')),
-              ],
-              selected: {localeProvider.locale.languageCode},
-              onSelectionChanged: (s) {
-                localeProvider.setLocale(Locale(s.first));
-              },
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.brightness_6_outlined),
-            title: Text(isFr ? 'Thème' : 'Theme'),
-            subtitle: Text(_themeLabel(themeProvider.themeMode, isFr)),
-            onTap: () {
-              showModalBottomSheet(
-                context: context,
-                builder: (ctx) => SafeArea(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final mode in ThemeMode.values)
-                        RadioListTile<ThemeMode>(
-                          title: Text(_themeLabel(mode, isFr)),
-                          value: mode,
-                          groupValue: themeProvider.themeMode,
-                          onChanged: (v) {
-                            if (v != null) themeProvider.setThemeMode(v);
-                            Navigator.pop(ctx);
-                          },
-                        ),
-                      SwitchListTile(
-                        title: Text(isFr ? 'OLED noir' : 'OLED black'),
-                        value: themeProvider.isOled,
-                        onChanged: (v) {
-                          themeProvider.setOled(v);
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.text_fields),
-            title: Text(isFr ? 'Taille du texte' : 'Font size'),
-            subtitle: Slider(
-              value: themeProvider.fontScale,
-              min: 0.85,
-              max: 1.35,
-              divisions: 10,
-              label: '${(themeProvider.fontScale * 100).round()} %',
-              onChanged: (v) => themeProvider.setFontScale(v),
-            ),
-          ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: Text(isFr ? 'À propos / Licences' : 'About / Licenses'),
-            subtitle:
-                Text('${AppConstants.appName} v${AppConstants.appVersion}'),
-            onTap: () {
-              showDialog(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: Text(AppConstants.appName),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Version ${AppConstants.appVersion}',
-                          style: TextStyle(color: Colors.grey.shade600),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(AppConstants.appDescription),
-                        const SizedBox(height: 16),
-                        Text(
-                          isFr ? 'Créateur' : 'Creator',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'NEMMEGNE CHEPING ALEXANDRE MERVIN',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          isFr
-                              ? 'Nationalité : camerounaise'
-                              : 'Nationality: Cameroonian',
-                        ),
-                        const SizedBox(height: 16),
-                        const Text(
-                          '© 2026 — Calc For All',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          isFr
-                              ? 'Application éducative hors ligne. Aucune publicité.'
-                              : 'Offline educational app. No ads.',
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: Text(isFr ? 'Fermer' : 'Close'),
-                    ),
+          SectionCard(
+            title: fr ? 'Apparence' : 'Appearance',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(fr ? 'Thème' : 'Theme', style: theme.textTheme.bodySmall),
+                const SizedBox(height: 8),
+                SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(value: 'system', label: Text(fr ? 'Auto' : 'Auto'), icon: const Icon(Icons.brightness_auto_outlined)),
+                    ButtonSegment(value: 'light', label: Text(fr ? 'Clair' : 'Light'), icon: const Icon(Icons.light_mode_outlined)),
+                    ButtonSegment(value: 'dark', label: Text(fr ? 'Sombre' : 'Dark'), icon: const Icon(Icons.dark_mode_outlined)),
+                    const ButtonSegment(value: 'oled', label: Text('OLED'), icon: Icon(Icons.contrast_rounded)),
                   ],
+                  selected: {themeValue},
+                  onSelectionChanged: (v) {
+                    final t = v.first;
+                    if (t == 'oled') {
+                      s.setThemeMode(ThemeMode.dark, oledMode: true);
+                    } else {
+                      s.setThemeMode(ThemeMode.values.byName(t));
+                    }
+                  },
                 ),
-              );
-            },
+                const SizedBox(height: 16),
+                Text('${fr ? 'Taille du texte' : 'Text size'} : ${(s.fontScale * 100).round()} %',
+                    style: theme.textTheme.bodySmall),
+                Slider(
+                  value: s.fontScale,
+                  min: 0.85,
+                  max: 1.4,
+                  divisions: 11,
+                  label: '${(s.fontScale * 100).round()} %',
+                  onChanged: s.setFontScale,
+                ),
+                const SizedBox(height: 8),
+                Text(fr ? 'Langue' : 'Language', style: theme.textTheme.bodySmall),
+                const SizedBox(height: 8),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'fr', label: Text('Français')),
+                    ButtonSegment(value: 'en', label: Text('English')),
+                  ],
+                  selected: {s.locale.languageCode},
+                  onSelectionChanged: (v) => s.setLocale(Locale(v.first)),
+                ),
+              ],
+            ),
+          ),
+          SectionCard(
+            title: fr ? 'Calcul' : 'Calculation',
+            child: Column(
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(fr ? 'Angles en degrés' : 'Angles in degrees'),
+                  subtitle: Text(fr ? 'Sinon en radians' : 'Otherwise radians'),
+                  value: s.degrees,
+                  onChanged: s.setDegrees,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(fr ? 'Résultats exacts par défaut' : 'Exact results by default'),
+                  subtitle: Text(fr ? 'Fractions, racines et π plutôt que décimaux' : 'Fractions, roots and π instead of decimals'),
+                  value: s.exactResults,
+                  onChanged: s.setExactResults,
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(fr ? 'Chiffres significatifs' : 'Significant digits'),
+                  subtitle: Slider(
+                    value: s.digits.toDouble(),
+                    min: 4,
+                    max: 15,
+                    divisions: 11,
+                    label: '${s.digits}',
+                    onChanged: (v) => s.setDigits(v.round()),
+                  ),
+                  trailing: Text('${s.digits}', style: theme.textTheme.titleMedium),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(fr ? 'Retour haptique' : 'Haptic feedback'),
+                  value: s.haptics,
+                  onChanged: s.setHaptics,
+                ),
+              ],
+            ),
+          ),
+          SectionCard(
+            title: fr ? 'Données' : 'Data',
+            child: Column(
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.delete_sweep_outlined),
+                  title: Text(fr ? 'Effacer l\'historique' : 'Clear history'),
+                  onTap: () async {
+                    final ok = await confirmDialog(context,
+                        title: fr ? 'Effacer l\'historique ?' : 'Clear history?',
+                        message: fr ? 'Cette action est définitive.' : 'This cannot be undone.',
+                        confirm: fr ? 'Effacer' : 'Clear');
+                    if (ok && context.mounted) await context.read<HistoryStore>().clear();
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.slideshow_outlined),
+                  title: Text(fr ? 'Revoir la présentation' : 'Show the introduction again'),
+                  onTap: () => showOnboarding(context),
+                ),
+              ],
+            ),
+          ),
+          SectionCard(
+            title: fr ? 'À propos' : 'About',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Calc for all 4.0.0', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 6),
+                Text(
+                  fr
+                      ? 'Fonctionne hors ligne. Aucune donnée personnelle n\'est envoyée : historique et réglages restent sur l\'appareil. '
+                          'Moteurs : analyseur et calcul formel maison, fractions exactes (rational), algèbre linéaire et fonctions spéciales (data), rendu TeX (flutter_math_fork).'
+                      : 'Works offline. No personal data is sent: history and settings stay on the device. '
+                          'Engines: in-house parser and CAS, exact fractions (rational), linear algebra and special functions (data), TeX rendering (flutter_math_fork).',
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: () => showLicensePage(context: context, applicationName: 'Calc for all', applicationVersion: '4.0.0'),
+                  icon: const Icon(Icons.description_outlined),
+                  label: Text(fr ? 'Licences open source' : 'Open-source licenses'),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
-  }
-
-  String _themeLabel(ThemeMode mode, bool isFr) {
-    switch (mode) {
-      case ThemeMode.light:
-        return isFr ? 'Clair' : 'Light';
-      case ThemeMode.dark:
-        return isFr ? 'Sombre' : 'Dark';
-      case ThemeMode.system:
-        return isFr ? 'Système' : 'System';
-    }
   }
 }

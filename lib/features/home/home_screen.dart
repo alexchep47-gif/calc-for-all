@@ -1,220 +1,270 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
-import '../../core/routes/app_routes.dart';
-import '../../core/l10n/locale_provider.dart';
 
-class HomeScreen extends StatelessWidget {
+import '../../core/modules.dart';
+import '../../core/settings.dart';
+import '../../math/evaluator.dart';
+import '../../math/parser.dart';
+import '../../math/printer.dart';
+import '../onboarding/onboarding.dart';
+
+/// Accueil : recherche, calcul express, favoris, modules regroupés.
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
-  static List<_Module> _modules(LocaleProvider loc) => [
-        _Module(
-            loc.t('Calculatrice', 'Calculator'),
-            loc.t('Scientifique · fractions · ⁿ√', 'Scientific · fractions · ⁿ√'),
-            Icons.calculate_rounded,
-            const Color(0xFF1565C0),
-            AppRoutes.calculator),
-        _Module(
-            loc.t('Graphique', 'Graph'),
-            loc.t('Courbes · étude · points critiques',
-                'Curves · study · critical points'),
-            Icons.show_chart_rounded,
-            const Color(0xFF2E7D32),
-            AppRoutes.graph),
-        _Module(
-            loc.t('Formules', 'Formulas'),
-            loc.t('Identités et formules', 'Identities and formulas'),
-            Icons.menu_book_rounded,
-            const Color(0xFF283593),
-            AppRoutes.library),
-        _Module(
-            loc.t('Solveur d’équations', 'Equation solver'),
-            loc.t('Polynômes de degré n', 'Degree-n polynomials'),
-            Icons.architecture_rounded,
-            const Color(0xFF6A1B9A),
-            AppRoutes.solver),
-        _Module(
-            loc.t('Systèmes & Inéquations', 'Systems & Inequalities'),
-            loc.t('Lié au graphique', 'Linked to graph'),
-            Icons.account_tree_rounded,
-            const Color(0xFF5C6BC0),
-            AppRoutes.systems),
-        _Module(
-            loc.t('Matrices', 'Matrices'),
-            loc.t('Ordre libre · fractions · FE / FER',
-                'Free order · fractions · REF / RREF'),
-            Icons.grid_on_rounded,
-            const Color(0xFF0277BD),
-            AppRoutes.matrices),
-        _Module(
-            loc.t('Cercle trigo', 'Unit circle'),
-            loc.t('Angles en fractions de π', 'Angles as π fractions'),
-            Icons.radar_rounded,
-            const Color(0xFF00838F),
-            AppRoutes.unitCircle),
-        _Module(
-            loc.t('Suites', 'Sequences'),
-            loc.t('Arithmétiques / géométriques', 'Arithmetic / geometric'),
-            Icons.timeline_rounded,
-            const Color(0xFF558B2F),
-            AppRoutes.sequences),
-        _Module(
-            loc.t('Géométrie', 'Geometry'),
-            loc.t('Aires, volumes, vecteurs', 'Areas, volumes, vectors'),
-            Icons.pentagon_rounded,
-            const Color(0xFF37474F),
-            AppRoutes.geometry),
-        _Module(
-            loc.t('Exercices', 'Exercises'),
-            loc.t('Entraînement guidé', 'Guided practice'),
-            Icons.school_rounded,
-            const Color(0xFFC62828),
-            AppRoutes.exercises),
-        _Module(
-            loc.t('Dérivées & Intégrales', 'Derivatives & Integrals'),
-            loc.t('Calcul symbolique', 'Symbolic calculus'),
-            Icons.functions_rounded,
-            const Color(0xFF4527A0),
-            AppRoutes.derivative),
-        _Module(
-            loc.t('Probabilités', 'Probability'),
-            loc.t('Lois et combinatoire', 'Laws and combinatorics'),
-            Icons.casino_rounded,
-            const Color(0xFF00695C),
-            AppRoutes.probability),
-        _Module(
-            loc.t('Statistiques', 'Statistics'),
-            loc.t('Groupées · régressions · Mayer',
-                'Grouped · regression · Mayer'),
-            Icons.bar_chart_rounded,
-            const Color(0xFFEF6C00),
-            AppRoutes.statistics),
-        _Module(
-            loc.t('OCR', 'OCR'),
-            loc.t('Lire puis calculer', 'Read then compute'),
-            Icons.document_scanner_outlined,
-            const Color(0xFF00897B),
-            AppRoutes.ocr),
-        _Module(
-            loc.t('Complexes', 'Complex numbers'),
-            loc.t('Module, arg en π', 'Modulus, arg as π'),
-            Icons.blur_on_rounded,
-            const Color(0xFFAD1457),
-            AppRoutes.complex),
-        _Module(
-            loc.t('Convertisseur', 'Converter'),
-            loc.t('Unités et devises', 'Units and currencies'),
-            Icons.swap_horiz_rounded,
-            const Color(0xFF455A64),
-            AppRoutes.converter),
-      ];
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final _search = TextEditingController();
+  String _q = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final s = context.read<Settings>();
+      if (!s.onboardingDone && mounted) showOnboarding(context);
+    });
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  String _norm(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp('[éèêë]'), 'e')
+      .replaceAll(RegExp('[àâä]'), 'a')
+      .replaceAll(RegExp('[îï]'), 'i')
+      .replaceAll(RegExp('[ôö]'), 'o')
+      .replaceAll(RegExp('[ùûü]'), 'u')
+      .replaceAll('ç', 'c');
+
+  /// Calcul express : si la recherche est une expression numérique.
+  String? _quickResult(Settings s) {
+    final t = _q.trim();
+    if (t.isEmpty || !RegExp(r'[0-9]').hasMatch(t)) return null;
+    try {
+      final e = parse(t);
+      if (e.symbols.any((x) => !const {'pi', 'e', 'tau', 'phi'}.contains(x))) return null;
+      final v = evaluate(e, MathContext(degrees: s.degrees));
+      if (!v.isFinite) return null;
+      final ex = exactForm(v);
+      final dec = formatNumber(v, digits: s.digits);
+      return ex != dec ? '$ex ≈ $dec' : dec;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final loc = context.watch<LocaleProvider>();
-    final modules = _modules(loc);
+    final s = context.watch<Settings>();
+    final fr = s.fr;
+    final theme = Theme.of(context);
+    final q = _norm(_q.trim());
+    final filtered = q.isEmpty
+        ? kModules
+        : kModules
+            .where((m) => _norm('${m.fr} ${m.en} ${m.descFr} ${m.descEn} ${m.keywords}').contains(q))
+            .toList();
+    final favs = kModules.where((m) => s.favorites.contains(m.route)).toList();
+    final quick = _quickResult(s);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Calc For All'),
-        actions: [
-          IconButton(
-            tooltip: loc.t('Historique', 'History'),
-            icon: const Icon(Icons.history),
-            onPressed: () => Navigator.pushNamed(context, AppRoutes.history),
-          ),
-          IconButton(
-            tooltip: loc.t('Paramètres', 'Settings'),
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.pushNamed(context, AppRoutes.settings),
-          ),
-        ],
+      body: SafeArea(
+        child: LayoutBuilder(builder: (context, cons) {
+          final cols = cons.maxWidth >= 1100 ? 4 : (cons.maxWidth >= 760 ? 3 : (cons.maxWidth >= 420 ? 2 : 1));
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1200),
+              child: CustomScrollView(
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 20, 8, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: Row(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.asset('assets/CFA.png', width: 40, height: 40,
+                                errorBuilder: (_, _, _) => Icon(Icons.calculate_rounded, size: 40, color: theme.colorScheme.primary)),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Calc for all', style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700)),
+                                Text(fr ? 'Les maths, du collège à l\'université' : 'Math, from school to university',
+                                    style: theme.textTheme.bodySmall),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: fr ? 'Historique' : 'History',
+                            icon: const Icon(Icons.history_rounded),
+                            onPressed: () => Navigator.pushNamed(context, Routes.history),
+                          ),
+                          IconButton(
+                            tooltip: fr ? 'Réglages' : 'Settings',
+                            icon: const Icon(Icons.settings_outlined),
+                            onPressed: () => Navigator.pushNamed(context, Routes.settings),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SearchBar(
+                            controller: _search,
+                            hintText: fr ? 'Rechercher un outil ou calculer (ex. 2^10, √2)' : 'Search a tool or compute (e.g. 2^10, √2)',
+                            leading: const Icon(Icons.search_rounded),
+                            elevation: const WidgetStatePropertyAll(0),
+                            backgroundColor: WidgetStatePropertyAll(theme.colorScheme.surface),
+                            side: WidgetStatePropertyAll(BorderSide(color: theme.colorScheme.outlineVariant)),
+                            trailing: [
+                              if (_q.isNotEmpty)
+                                IconButton(
+                                  tooltip: fr ? 'Effacer' : 'Clear',
+                                  icon: const Icon(Icons.close_rounded),
+                                  onPressed: () {
+                                    _search.clear();
+                                    setState(() => _q = '');
+                                  },
+                                ),
+                            ],
+                            onChanged: (v) => setState(() => _q = v),
+                          ),
+                          if (quick != null)
+                            Card(
+                              margin: const EdgeInsets.only(top: 12),
+                              child: ListTile(
+                                leading: Icon(Icons.bolt_rounded, color: theme.colorScheme.primary),
+                                title: Text('= $quick', style: theme.textTheme.titleLarge),
+                                subtitle: Text(fr ? 'Ouvrir dans la calculatrice' : 'Open in calculator'),
+                                onTap: () => Navigator.pushNamed(context, Routes.calculator, arguments: _q),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (q.isEmpty && favs.isNotEmpty) ...[
+                    _header(context, fr ? 'Favoris' : 'Favorites'),
+                    _grid(context, favs, cols, s),
+                  ],
+                  if (q.isNotEmpty) ...[
+                    _header(context, fr ? '${filtered.length} résultat(s)' : '${filtered.length} result(s)'),
+                    if (filtered.isEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            fr ? 'Aucun outil ne correspond. Essayez « dérivée », « matrice », « loi normale »…'
+                                : 'No tool matches. Try “derivative”, “matrix”, “normal distribution”…',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ),
+                    _grid(context, filtered, cols, s),
+                  ] else
+                    for (final g in ModuleGroup.values) ...[
+                      _header(context, groupName(g, fr)),
+                      _grid(context, kModules.where((m) => m.group == g).toList(), cols, s),
+                    ],
+                  const SliverToBoxAdapter(child: SizedBox(height: 32)),
+                ],
+              ),
+            ),
+          );
+        }),
       ),
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text(
-                loc.t('Modules', 'Modules'),
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-          SliverPadding(
-            padding: const EdgeInsets.all(12),
-            sliver: SliverGrid(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 1.15,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                (context, i) {
-                  final m = modules[i];
-                  return _ModuleCard(module: m)
-                      .animate()
-                      .fadeIn(delay: (40 * i).ms)
-                      .slideY(begin: 0.08, end: 0);
-                },
-                childCount: modules.length,
-              ),
-            ),
-          ),
-        ],
+    );
+  }
+
+  Widget _header(BuildContext context, String t) => SliverPadding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
+        sliver: SliverToBoxAdapter(
+          child: Semantics(header: true, child: Text(t, style: Theme.of(context).textTheme.titleMedium)),
+        ),
+      );
+
+  Widget _grid(BuildContext context, List<ModuleInfo> mods, int cols, Settings s) {
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      sliver: SliverGrid(
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: cols,
+          mainAxisExtent: 84,
+          crossAxisSpacing: 4,
+          mainAxisSpacing: 4,
+        ),
+        delegate: SliverChildBuilderDelegate(
+          (context, i) => _ModuleTile(m: mods[i], fav: s.favorites.contains(mods[i].route)),
+          childCount: mods.length,
+        ),
       ),
     );
   }
 }
 
-class _Module {
-  final String title, subtitle, route;
-  final IconData icon;
-  final Color color;
-  const _Module(this.title, this.subtitle, this.icon, this.color, this.route);
-}
-
-class _ModuleCard extends StatelessWidget {
-  final _Module module;
-  const _ModuleCard({required this.module});
+class _ModuleTile extends StatelessWidget {
+  final ModuleInfo m;
+  final bool fav;
+  const _ModuleTile({required this.m, required this.fav});
 
   @override
   Widget build(BuildContext context) {
+    final s = context.read<Settings>();
+    final fr = s.fr;
+    final theme = Theme.of(context);
     return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      margin: const EdgeInsets.all(4),
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: () => Navigator.pushNamed(context, module.route),
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.pushNamed(context, m.route),
         child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(10),
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
-                  color: module.color.withOpacity(0.15),
+                  color: theme.colorScheme.primaryContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(module.icon, color: module.color, size: 26),
+                child: Icon(m.icon, color: theme.colorScheme.primary),
               ),
-              const Spacer(),
-              Text(
-                module.title,
-                style:
-                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(m.title(fr), style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Text(m.desc(fr), style: theme.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                module.subtitle,
-                style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              IconButton(
+                tooltip: fav ? (fr ? 'Retirer des favoris' : 'Remove from favorites') : (fr ? 'Ajouter aux favoris' : 'Add to favorites'),
+                icon: Icon(fav ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: fav ? const Color(0xFFF0A020) : theme.colorScheme.onSurfaceVariant),
+                onPressed: () => s.toggleFavorite(m.route),
               ),
             ],
           ),

@@ -1,21 +1,17 @@
 plugins {
     id "com.android.application"
-    id "kotlin-android"
+    // Le plugin Flutter doit être appliqué après le plugin Android.
     id "dev.flutter.flutter-gradle-plugin"
 }
 
 android {
     namespace = "com.calcforall.app"
-    compileSdk = 35
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
@@ -28,10 +24,19 @@ android {
 
     buildTypes {
         release {
+            // À FAIRE avant publication sur le Play Store : clé de signature dédiée
+            // (keystore hors dépôt, chargée depuis key.properties). Clé de debug en attendant.
             signingConfig = signingConfigs.debug
             minifyEnabled = true
+            shrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 

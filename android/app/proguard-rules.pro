@@ -20,3 +20,16 @@
 # Prevent warnings from being treated as fatal for ML Kit / Play Core
 -dontwarn com.google.mlkit.vision.text.**
 -dontwarn com.google.android.play.core.**
+
+# ML Kit enregistre ses composants par réflexion au démarrage (MlKitInitProvider,
+# ComponentRegistrar déclarés dans le manifeste). Avec R8 en mode complet (AGP 9),
+# ces classes étaient renommées/retirées et l'application s'arrêtait au lancement :
+# "Unsatisfied dependency for component ... class nf". On conserve tout ML Kit.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.google.android.odml.** { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.internal.mlkit_**

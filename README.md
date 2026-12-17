@@ -61,7 +61,8 @@ Flutter 3.50 ou plus récent (Dart 3.12+).
 
 ## Intégration continue
 
-- `build.yml` : à chaque push sur `main`, analyse + tests (bloquants), puis APK arm64 et version Web déployée sur Vercel (secret `GH_PAT`).
+- `build.yml` : à chaque push sur `main` et sur chaque pull request vers `main`, analyse + tests (bloquants), puis APK arm64 et version Web ; le déploiement Vercel (secret `GH_PAT`) n'a lieu que hors pull request.
+- `release.yml` : pousser un tag `v*` égal à la version du `pubspec.yaml` (`git tag v4.0.0 && git push origin v4.0.0`) relance analyse + tests, puis crée la release GitHub avec l'APK arm64, le build Web zippé et `SHA256SUMS.txt`. Si la release existe déjà, ses fichiers sont remplacés. Un tag avec tiret (`v4.1.0-beta.1`) donne une préversion. Relançable à la main (onglet Actions, « Release »).
 - `deploy-web.yml` : aperçu Web sur GitHub Pages.
 
 Avant une publication sur le Play Store, remplacer la clé de signature de debug par une clé dédiée (voir `android/app/build.gradle`).

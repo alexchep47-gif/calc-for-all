@@ -1,56 +1,45 @@
 <!DOCTYPE html>
-<html>
+<html lang="fr">
 <head>
   <base href="$FLUTTER_BASE_HREF">
-
   <meta charset="UTF-8">
-  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="Calc For All - Calculatrice scientifique et etude de fonctions hors-ligne.">
-  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <meta http-equiv="Pragma" content="no-cache">
-  <meta http-equiv="Expires" content="0">
-
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Calc for all : calculatrice scientifique, grapheur interactif, équations, matrices, statistiques, probabilités. Gratuit et hors ligne.">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1565C0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="Calc For All">
+  <meta name="apple-mobile-web-app-title" content="Calc for all">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
-
   <link rel="icon" type="image/png" href="favicon.png"/>
-
-  <title>Calc For All 3.1.0</title>
   <link rel="manifest" href="manifest.json">
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script src="tesseract_ocr.js"></script>
+  <title>Calc for all</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #F7F9FC; }
+    @media (prefers-color-scheme: dark) { html, body { background: #101418; } #calc-loading { color: #90CAF9 !important; } }
+    #calc-loading { font: 17px system-ui, sans-serif; display: flex; min-height: 100vh; align-items: center; justify-content: center; color: #1565C0; }
+  </style>
+  <!-- Tesseract.js 5.1.1 (Apache-2.0), hébergé localement : aucun script tiers -->
+  <script src="vendor/tesseract/tesseract.min.js" defer></script>
+  <script src="tesseract_ocr.js" defer></script>
 </head>
 <body>
-  <div id="calc-loading" style="font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;color:#1565C0">
-    Chargement de Calc For All 3.1.0…
-  </div>
+  <div id="calc-loading" role="status">Chargement de Calc for all…</div>
   <script>
-    // Force purge of old Flutter PWA / caches that kept v2.7 alive
+    // Désinscrit les anciens service workers (versions ≤ 3.x restaient bloquées en cache)
     (async function () {
       try {
         if ('serviceWorker' in navigator) {
-          const registrations = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(registrations.map(function (registration) {
-            return registration.unregister();
-          }));
-        }
-        if ('caches' in window) {
-          const cacheNames = await caches.keys();
-          await Promise.all(cacheNames.map(function (name) {
-            return caches.delete(name);
-          }));
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(function (r) { return r.unregister(); }));
         }
       } catch (_) {}
     })();
+    window.addEventListener('flutter-first-frame', function () {
+      var el = document.getElementById('calc-loading');
+      if (el) el.remove();
+    });
   </script>
   <script src="flutter_bootstrap.js" async></script>
-  <script>
-    window.setTimeout(function () {
-      var loading = document.getElementById('calc-loading');
-      if (loading) loading.remove();
-    }, 8000);
-  </script>
 </body>
 </html>

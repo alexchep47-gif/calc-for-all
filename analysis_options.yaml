@@ -1,3 +1,14 @@
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+  errors:
+    # Flutter 3.47+ marque package:flutter/material.dart comme déprécié au profit
+    # du paquet material_ui. Les dépendances (flutter_math_fork, printing…) utilisent
+    # encore le Material du framework : on garde le même pour un thème unique.
+    deprecated_member_use: ignore
 include: package:flutter_lints/flutter.yaml
 
 linter:

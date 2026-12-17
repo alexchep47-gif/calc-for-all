@@ -1,0 +1,88 @@
+name: Release
+
+# Pousser un tag v* (ex. git tag v4.0.0 && git push origin v4.0.0) construit
+# l'APK et le build Web, puis crée la release GitHub ou met à jour ses fichiers.
+# Un tag avec un tiret (v4.1.0-beta.1) donne une préversion.
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag existant à (re)publier, ex. v4.0.0'
+        required: true
+      prerelease:
+        description: 'Marquer comme préversion'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: 'stable'
+
+      - run: flutter pub get
+
+      - name: Analyse et tests (bloquants)
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Version du tag = version du pubspec
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          case "${TAG#v}" in
+            "$VER"|"$VER"-*) echo "OK : $TAG correspond à $VER" ;;
+            *) echo "::error::Le tag $TAG ne correspond pas à la version $VER du pubspec"; exit 1 ;;
+          esac
+
+      - name: Build APK universel
+        run: |
+          flutter build apk --release
+          bash .github/scripts/check_apk_abis.sh build/app/outputs/flutter-apk/app-release.apk
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/calc-for-all-${TAG}.apk"
+
+      - name: Build Web (/app/)
+        run: |
+          flutter build web --release --no-web-resources-cdn --base-href "/app/"
+          (cd build/web && zip -qr "$GITHUB_WORKSPACE/dist/calc-for-all-${TAG}-web.zip" .)
+
+      - name: Sommes de contrôle
+        run: (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Créer ou mettre à jour la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ github.event.inputs.prerelease == 'true' || contains(env.TAG, '-') }}
+        run: |
+          FLAGS=""
+          [ "$PRERELEASE" = "true" ] && FLAGS="--prerelease"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Calc for all $TAG" --generate-notes $FLAGS
+          fi

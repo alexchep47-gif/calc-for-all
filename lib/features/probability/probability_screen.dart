@@ -1,12 +1,34 @@
-import 'dart:math' as math;
+import 'dart:math' as m;
+
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
-import 'package:provider/provider.dart';
 
-import '../../core/l10n/locale_provider.dart';
-import '../../data/services/math_library.dart';
+import '../../math/distributions.dart';
+import '../../math/printer.dart';
+import '../../math/special.dart' as sp;
+import '../../widgets/common.dart';
 
-/// Probabilités : combinatoire + lois binomiale et normale
+class _Law {
+  final String id, fr, en;
+  final List<(String, String, String)> params; // (clé, libellé, défaut)
+  final bool discrete;
+  const _Law(this.id, this.fr, this.en, this.params, this.discrete);
+}
+
+const _laws = [
+  _Law('normal', 'Normale N(μ, σ)', 'Normal N(μ, σ)', [('mu', 'μ', '0'), ('sigma', 'σ', '1')], false),
+  _Law('binomial', 'Binomiale B(n, p)', 'Binomial B(n, p)', [('n', 'n', '10'), ('p', 'p', '0.5')], true),
+  _Law('poisson', 'Poisson P(λ)', 'Poisson P(λ)', [('lambda', 'λ', '3')], true),
+  _Law('geometric', 'Géométrique G(p)', 'Geometric G(p)', [('p', 'p', '0.2')], true),
+  _Law('hyper', 'Hypergéométrique H(N, K, n)', 'Hypergeometric H(N, K, n)', [('N', 'N', '50'), ('K', 'K', '10'), ('n', 'n', '5')], true),
+  _Law('uniform', 'Uniforme U([a, b])', 'Uniform U([a, b])', [('a', 'a', '0'), ('b', 'b', '1')], false),
+  _Law('exponential', 'Exponentielle E(λ)', 'Exponential E(λ)', [('lambda', 'λ', '1')], false),
+  _Law('student', 'Student T(ν)', 'Student T(ν)', [('nu', 'ν', '10')], false),
+  _Law('chi2', 'Khi-deux χ²(k)', 'Chi-squared χ²(k)', [('k', 'k', '4')], false),
+  _Law('fisher', 'Fisher F(d₁, d₂)', 'Fisher F(d₁, d₂)', [('d1', 'd₁', '5'), ('d2', 'd₂', '10')], false),
+];
+
+/// Probabilités : 10 lois usuelles, P(X ≤ x), P(X ≥ x), P(X = k),
+/// P(a ≤ X ≤ b), quantiles, graphique ; dénombrement.
 class ProbabilityScreen extends StatefulWidget {
   const ProbabilityScreen({super.key});
 
@@ -15,419 +37,363 @@ class ProbabilityScreen extends StatefulWidget {
 }
 
 class _ProbabilityScreenState extends State<ProbabilityScreen> {
-  final TextEditingController _nController = TextEditingController();
-  final TextEditingController _kController = TextEditingController();
-  final TextEditingController _pController = TextEditingController(text: '0.5');
-  final TextEditingController _muController = TextEditingController(text: '0');
-  final TextEditingController _sigmaController =
-      TextEditingController(text: '1');
-  final TextEditingController _xController = TextEditingController(text: '0');
+  _Law _law = _laws.first;
+  final Map<String, TextEditingController> _p = {};
+  final _a = TextEditingController(text: '-1');
+  final _b = TextEditingController(text: '1');
+  final _q = TextEditingController(text: '0.95');
+  final _n = TextEditingController(text: '10');
+  final _k = TextEditingController(text: '3');
+  int _query = 2; // 0: ≤ b, 1: ≥ a, 2: a ≤ X ≤ b, 3: = a
+  String? _error;
 
-  String _result = '';
-  String _steps = '';
-  String _mode =
-      'combinaison'; // combinaison, arrangement, permutation, puplet, binomiale, normale
-
-  String _text(String fr, String en) =>
-      context.read<LocaleProvider>().isFrench ? fr : en;
-
-  int? _parseInt(String s) => int.tryParse(s.trim());
-  double? _parseDouble(String s) =>
-      double.tryParse(s.trim().replaceAll(',', '.'));
-
-  BigInt _factorial(int n) {
-    if (n < 0) return BigInt.zero;
-    BigInt res = BigInt.one;
-    for (int i = 2; i <= n; i++) {
-      res *= BigInt.from(i);
-    }
-    return res;
+  @override
+  void initState() {
+    super.initState();
+    _setLaw(_law);
   }
 
-  BigInt _comb(int n, int k) {
-    if (k < 0 || k > n) return BigInt.zero;
-    if (k > n - k) k = n - k;
-    BigInt res = BigInt.one;
-    for (int i = 0; i < k; i++) {
-      res = res * BigInt.from(n - i) ~/ BigInt.from(i + 1);
+  void _setLaw(_Law l) {
+    for (final c in _p.values) {
+      c.dispose();
     }
-    return res;
-  }
-
-  BigInt _powerInt(int base, int exponent) {
-    BigInt result = BigInt.one;
-    for (int i = 0; i < exponent; i++) {
-      result *= BigInt.from(base);
+    _p.clear();
+    _law = l;
+    for (final (k, _, d) in l.params) {
+      _p[k] = TextEditingController(text: d);
     }
-    return result;
-  }
-
-  void _loadExample() {
-    setState(() {
-      switch (_mode) {
-        case 'combinaison':
-          _nController.text = '10';
-          _kController.text = '3';
-          break;
-        case 'arrangement':
-          _nController.text = '8';
-          _kController.text = '3';
-          break;
-        case 'permutation':
-          _nController.text = '6';
-          break;
-        case 'puplet':
-          _nController.text = '5';
-          _kController.text = '3';
-          break;
-        case 'binomiale':
-          _nController.text = '10';
-          _kController.text = '4';
-          _pController.text = '0.5';
-          break;
-        case 'normale':
-          _muController.text = '0';
-          _sigmaController.text = '1';
-          _xController.text = '1.96';
-          break;
-      }
-      _result = '';
-      _steps = '';
-    });
-  }
-
-  /// Approximation de Φ(z) (loi normale centrée réduite)
-  double _phi(double z) {
-    // Approximation de Hart / rational
-    final t = 1.0 / (1.0 + 0.2316419 * z.abs());
-    final d = 0.3989423 * math.exp(-z * z / 2);
-    final p = d *
-        t *
-        (0.3193815 +
-            t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-    return z >= 0 ? 1 - p : p;
-  }
-
-  void _calculate() {
-    final buffer = StringBuffer();
-    final isFr = context.read<LocaleProvider>().isFrench;
-
-    if (_mode == 'binomiale') {
-      final n = _parseInt(_nController.text);
-      final k = _parseInt(_kController.text);
-      final p = _parseDouble(_pController.text);
-      if (n == null ||
-          k == null ||
-          p == null ||
-          n < 0 ||
-          k < 0 ||
-          k > n ||
-          p < 0 ||
-          p > 1) {
-        setState(() {
-          _result = _text('Paramètres invalides', 'Invalid parameters');
-          _steps = _text('n ≥ k ≥ 0 et 0 ≤ p ≤ 1', 'n ≥ k ≥ 0 and 0 ≤ p ≤ 1');
-        });
-        return;
-      }
-      final c = _comb(n, k).toDouble();
-      final prob = c * math.pow(p, k) * math.pow(1 - p, n - k);
-      buffer.writeln(_text('Loi binomiale B(n, p)', 'Binomial law B(n, p)'));
-      buffer.writeln(_text('P(X = k) = C(n,k) × p^k × (1-p)^(n-k)',
-          'P(X = k) = C(n,k) × p^k × (1-p)^(n-k)'));
-      buffer.writeln('n = $n, k = $k, p = $p');
-      buffer.writeln('C($n,$k) = $c');
-      buffer.writeln('${_text('P(X = ', 'P(X = ')}$k) = ${MathLibrary.format(prob)}');
-      setState(() {
-        _result = MathLibrary.format(prob);
-        _steps = buffer.toString();
-      });
-      return;
+    if (l.discrete) {
+      _a.text = '2';
+      _b.text = '5';
+      if (_query == 2) _query = 3;
+    } else {
+      _a.text = l.id == 'normal' || l.id == 'student' ? '-1' : '0';
+      _b.text = l.id == 'normal' || l.id == 'student' ? '1' : '2';
+      if (_query == 3) _query = 2;
     }
-
-    if (_mode == 'normale') {
-      final mu = _parseDouble(_muController.text) ?? 0;
-      final sigma = _parseDouble(_sigmaController.text) ?? 1;
-      final x = _parseDouble(_xController.text) ?? 0;
-      if (sigma <= 0) {
-        setState(() {
-          _result = _text('σ doit être > 0', 'σ must be > 0');
-          _steps = '';
-        });
-        return;
-      }
-      final z = (x - mu) / sigma;
-      final density =
-          (1 / (sigma * math.sqrt(2 * math.pi))) * math.exp(-0.5 * z * z);
-      final cdf = _phi(z);
-      buffer.writeln(_text('Loi normale N(μ, σ²)', 'Normal law N(μ, σ²)'));
-      buffer.writeln('μ = $mu, σ = $sigma, x = $x');
-      buffer.writeln('z = (x − μ) / σ = $z');
-      buffer.writeln('${_text('Densité f(x) = ', 'Density f(x) = ')}${MathLibrary.format(density)}');
-      buffer.writeln('${_text('P(X ≤ x) = Φ(z) = ', 'P(X ≤ x) = Φ(z) = ')}${MathLibrary.format(cdf)}');
-      setState(() {
-        _result =
-            '${_text('f(x) = ', 'f(x) = ')}${MathLibrary.format(density)}\n${_text('P(X≤x) = ', 'P(X≤x) = ')}${MathLibrary.format(cdf)}';
-        _steps = buffer.toString();
-      });
-      return;
-    }
-
-    if (_mode == 'puplet') {
-      final n = _parseInt(_nController.text);
-      final k = _parseInt(_kController.text);
-      if (n == null || k == null || n < 0 || k < 0) {
-        setState(() {
-          _result = _text('Paramètres invalides', 'Invalid parameters');
-          _steps = _text('n ≥ 0 et p ≥ 0', 'n ≥ 0 and p ≥ 0');
-        });
-        return;
-      }
-
-      final value = _powerInt(n, k);
-      buffer.writeln(_text('p-uplet : n^p', 'p-tuple: n^p'));
-      buffer.writeln(_text('Nombre d’ordres possibles : ', 'Number of possible ordered tuples: '));
-      buffer.writeln('n = $n, p = $k');
-      buffer.writeln('$n^$k = $value');
-      setState(() {
-        _result = value.toString();
-        _steps = buffer.toString();
-      });
-      return;
-    }
-
-    final n = _parseInt(_nController.text);
-    final k = _parseInt(_kController.text);
-
-    if (n == null || n < 0) {
-      setState(() {
-        _result = _text('n invalide', 'invalid n');
-        _steps = _text('n doit être un entier ≥ 0', 'n must be an integer ≥ 0');
-      });
-      return;
-    }
-
-    if (_mode != 'permutation' && (k == null || k < 0)) {
-      setState(() {
-        _result = _text('k invalide', 'invalid k');
-        _steps = _text('k doit être un entier ≥ 0', 'k must be an integer ≥ 0');
-      });
-      return;
-    }
-
-    if (k != null && k > n) {
-      setState(() {
-        _result = _text('Impossible', 'Impossible');
-        _steps = _text('k ne peut pas être supérieur à n', 'k cannot be greater than n');
-      });
-      return;
-    }
-
-    BigInt value;
-    switch (_mode) {
-      case 'permutation':
-        value = _factorial(n);
-        buffer.writeln(_text('Formule : n!', 'Formula: n!'));
-        buffer.writeln('${_text('Résultat = ', 'Result = ')}$value');
-        break;
-      case 'arrangement':
-        value = _factorial(n) ~/ _factorial(n - k!);
-        buffer.writeln('A(n,k) = n! / (n−k)!');
-        buffer.writeln('A($n,$k) = $value');
-        break;
-      default:
-        value = _comb(n, k!);
-        buffer.writeln('C(n,k) = n! / (k! × (n−k)!)');
-        buffer.writeln('C($n,$k) = $value');
-        break;
-    }
-
-    setState(() {
-      _result = value.toString();
-      _steps = buffer.toString();
-    });
   }
 
   @override
-  Widget build(BuildContext context) {
-    final locale = context.watch<LocaleProvider>();
-    final isFr = locale.isFrench;
-    final segments = [
-      ButtonSegment(value: 'combinaison', label: Text(_text('Combinaison', 'Combination'))),
-      ButtonSegment(value: 'arrangement', label: Text(_text('Arrangement', 'Arrangement'))),
-      ButtonSegment(value: 'permutation', label: Text(_text('Permutation', 'Permutation'))),
-      ButtonSegment(value: 'puplet', label: Text(_text('p-uplet', 'p-tuple'))),
-      ButtonSegment(value: 'binomiale', label: Text(_text('Binomiale', 'Binomial'))),
-      ButtonSegment(value: 'normale', label: Text(_text('Normale', 'Normal'))),
-    ];
+  void dispose() {
+    for (final c in [..._p.values, _a, _b, _q, _n, _k]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_text('Probabilités', 'Probability')),
-        actions: [
-          TextButton(
-            onPressed: _loadExample,
-            child: Text(_text('Exemple', 'Example')),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+  Distribution? _dist(bool fr) {
+    double? g(String k) => readNumber(_p[k]!.text);
+    String bad(String l) => fr ? 'Paramètre $l invalide' : 'Invalid parameter $l';
+    _error = null;
+    try {
+      switch (_law.id) {
+        case 'normal':
+          final mu = g('mu'), s = g('sigma');
+          if (mu == null) throw bad('μ');
+          if (s == null || s <= 0) throw fr ? 'σ doit être strictement positif' : 'σ must be positive';
+          return NormalDist(mu, s);
+        case 'binomial':
+          final n = g('n'), p = g('p');
+          if (n == null || n < 0 || n != n.roundToDouble() || n > 1e6) throw fr ? 'n doit être un entier naturel' : 'n must be a natural number';
+          if (p == null || p < 0 || p > 1) throw fr ? 'p doit être entre 0 et 1' : 'p must be between 0 and 1';
+          return BinomialDist(n.toInt(), p);
+        case 'poisson':
+          final l = g('lambda');
+          if (l == null || l <= 0) throw fr ? 'λ doit être strictement positif' : 'λ must be positive';
+          return PoissonDist(l);
+        case 'geometric':
+          final p = g('p');
+          if (p == null || p <= 0 || p > 1) throw fr ? 'p doit être dans ]0 ; 1]' : 'p must be in (0, 1]';
+          return GeometricDist(p);
+        case 'hyper':
+          final nn = g('N'), kk = g('K'), n = g('n');
+          if (nn == null || kk == null || n == null || nn < 1 || kk < 0 || n < 0 || kk > nn || n > nn) {
+            throw fr ? 'Il faut 0 ≤ K ≤ N et 0 ≤ n ≤ N (entiers)' : 'Need 0 ≤ K ≤ N and 0 ≤ n ≤ N (integers)';
+          }
+          return HypergeometricDist(nn.toInt(), kk.toInt(), n.toInt());
+        case 'uniform':
+          final a = g('a'), b = g('b');
+          if (a == null || b == null || b <= a) throw fr ? 'Il faut a < b' : 'Need a < b';
+          return UniformDist(a, b);
+        case 'exponential':
+          final l = g('lambda');
+          if (l == null || l <= 0) throw fr ? 'λ doit être strictement positif' : 'λ must be positive';
+          return ExponentialDist(l);
+        case 'student':
+          final nu = g('nu');
+          if (nu == null || nu <= 0) throw fr ? 'ν doit être strictement positif' : 'ν must be positive';
+          return StudentDist(nu);
+        case 'chi2':
+          final k = g('k');
+          if (k == null || k <= 0) throw fr ? 'k doit être strictement positif' : 'k must be positive';
+          return ChiSquaredDist(k);
+        case 'fisher':
+          final d1 = g('d1'), d2 = g('d2');
+          if (d1 == null || d2 == null || d1 <= 0 || d2 <= 0) throw fr ? 'd₁ et d₂ doivent être strictement positifs' : 'd₁ and d₂ must be positive';
+          return FisherDist(d1, d2);
+      }
+    } on String catch (e) {
+      _error = e;
+    }
+    return null;
+  }
+
+  String _p4(double v) => v.isNaN ? '—' : formatNumber(v, digits: 8);
+
+  @override
+  Widget build(BuildContext context) {
+    final fr = isFr(context);
+    final theme = Theme.of(context);
+    final d = _dist(fr);
+    final a = readNumber(_a.text), b = readNumber(_b.text);
+    double? prob;
+    String? probLabel;
+    (double, double)? shade;
+    if (d != null) {
+      switch (_query) {
+        case 0:
+          if (b != null) {
+            prob = d.cdf(b);
+            probLabel = 'P(X ≤ ${_p4(b)})';
+            shade = (double.negativeInfinity, b);
+          }
+        case 1:
+          if (a != null) {
+            prob = d.discrete ? 1 - d.cdf(a.ceilToDouble() - 1) : 1 - d.cdf(a);
+            probLabel = 'P(X ≥ ${_p4(a)})';
+            shade = (a, double.infinity);
+          }
+        case 2:
+          if (a != null && b != null) {
+            prob = b < a ? 0 : d.between(a, b);
+            probLabel = 'P(${_p4(a)} ≤ X ≤ ${_p4(b)})';
+            shade = (a, b);
+          }
+        case 3:
+          if (a != null) {
+            prob = d.discrete ? d.pdf(a) : 0;
+            probLabel = 'P(X = ${_p4(a)})';
+            shade = (a, a);
+          }
+      }
+    }
+    final q = readNumber(_q.text);
+    final quant = d != null && q != null && q > 0 && q < 1 ? d.inv(q) : null;
+
+    return ModuleScaffold(
+      title: fr ? 'Probabilités' : 'Probability',
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SegmentedButton<String>(
-              segments: segments,
-              selected: {_mode},
-              onSelectionChanged: (s) => setState(() {
-                _mode = s.first;
-                _result = '';
-                _steps = '';
-              }),
-            ),
-          ).animate().fadeIn(),
-          const SizedBox(height: 20),
-          if (_mode == 'normale') ...[
-            TextField(
-              controller: _muController,
-              keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true, signed: true),
-              decoration: InputDecoration(
-                labelText: 'μ (${_text('moyenne', 'mean')})',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _sigmaController,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(
-                labelText: 'σ (${_text('écart-type', 'std-dev')})',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _xController,
-              keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true, signed: true),
-              decoration: InputDecoration(
-                labelText: 'x',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-            ),
-          ] else ...[
-            TextField(
-              controller: _nController,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: _mode == 'binomiale'
-                    ? _text('n (essais)', 'n (trials)')
-                    : _text('n', 'n'),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-            ),
-            if (_mode != 'permutation' && _mode != 'puplet') ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _kController,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: _mode == 'binomiale'
-                      ? _text('k (succès)', 'k (successes)')
-                      : _text('k', 'k'),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14)),
+          SectionCard(
+            title: fr ? 'Loi' : 'Distribution',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: _law.id,
+                  items: [for (final l in _laws) DropdownMenuItem(value: l.id, child: Text(fr ? l.fr : l.en))],
+                  onChanged: (v) => setState(() => _setLaw(_laws.firstWhere((l) => l.id == v))),
                 ),
-              ),
-            ],
-            if (_mode == 'puplet' || _mode == 'binomiale') ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _kController,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: _mode == 'binomiale'
-                      ? _text('k (succès)', 'k (successes)')
-                      : _text('p', 'p'),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-              ),
-            ],
-            if (_mode == 'binomiale') ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _pController,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: _text('p (proba de succès)', 'p (success probability)'),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
-              ),
-            ],
-          ],
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _calculate,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(52),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-            child: Text(_text('Calculer', 'Calculate'),
-                style: const TextStyle(fontSize: 17)),
-          ),
-          if (_result.isNotEmpty) ...[
-            const SizedBox(height: 24),
-            Card(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Text(
-                  _result,
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    height: 1.4,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ).animate().fadeIn().scale(),
-            const SizedBox(height: 12),
-            Card(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                const SizedBox(height: 12),
+                FieldGrid(
+                  minItemWidth: 120,
                   children: [
-                    Text(
-                      _text('Explications', 'Explanation'),
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _steps,
-                      style: const TextStyle(height: 1.45, fontSize: 13),
-                    ),
+                    for (final (k, l, _) in _law.params)
+                      NumField(key: ValueKey('${_law.id}$k'), label: l, controller: _p[k]!, onChanged: (_) => setState(() {})),
                   ],
                 ),
+              ],
+            ),
+          ),
+          if (_error != null) ErrorNote(_error!),
+          if (d != null) ...[
+            SectionCard(
+              title: fr ? 'Calcul de probabilité' : 'Probability',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final (i, l) in [(0, 'P(X ≤ b)'), (1, 'P(X ≥ a)'), (2, 'P(a ≤ X ≤ b)'), if (d.discrete) (3, 'P(X = a)')])
+                        ChoiceChip(label: Text(l), selected: _query == i, onSelected: (_) => setState(() => _query = i)),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  FieldGrid(children: [
+                    if (_query != 0) NumField(label: 'a', controller: _a, onChanged: (_) => setState(() {})),
+                    if (_query == 0 || _query == 2) NumField(label: 'b', controller: _b, onChanged: (_) => setState(() {})),
+                  ]),
+                  const SizedBox(height: 12),
+                  if (prob != null) ResultRow(label: probLabel!, value: _p4(prob), emphasize: true),
+                  SizedBox(height: 220, child: CustomPaint(painter: _DistPainter(d, shade, theme))),
+                ],
               ),
-            ).animate().fadeIn(delay: 100.ms),
+            ),
+            SectionCard(
+              title: fr ? 'Caractéristiques & quantile' : 'Moments & quantile',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ResultRow(label: fr ? 'Espérance E(X)' : 'Mean E(X)', value: _p4(d.mean)),
+                  ResultRow(label: 'V(X)', value: _p4(d.variance)),
+                  ResultRow(label: 'σ(X)', value: _p4(d.sd)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    SizedBox(width: 140, child: NumField(label: fr ? 'Probabilité p' : 'Probability p', controller: _q, onChanged: (_) => setState(() {}))),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: quant == null
+                          ? Text(fr ? 'p doit être dans ]0 ; 1[' : 'p must be in (0, 1)')
+                          : ResultRow(label: fr ? 'Quantile x tel que P(X ≤ x) = p' : 'Quantile: P(X ≤ x) = p', value: _p4(quant)),
+                    ),
+                  ]),
+                ],
+              ),
+            ),
+          ],
+          _combinatorics(fr),
+        ],
+      ),
+    );
+  }
+
+  Widget _combinatorics(bool fr) {
+    final n = readNumber(_n.text), k = readNumber(_k.text);
+    String r(double Function() f) {
+      try {
+        final v = f();
+        return v.isFinite ? formatNumber(v, digits: 15) : '—';
+      } catch (_) {
+        return '—';
+      }
+    }
+
+    final ok = n != null && k != null && n >= 0 && k >= 0 && n == n.roundToDouble() && k == k.roundToDouble();
+    return SectionCard(
+      title: fr ? 'Dénombrement' : 'Counting',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FieldGrid(children: [
+            NumField(label: 'n', controller: _n, onChanged: (_) => setState(() {})),
+            NumField(label: 'k', controller: _k, onChanged: (_) => setState(() {})),
+          ]),
+          const SizedBox(height: 8),
+          if (!ok)
+            Text(fr ? 'n et k doivent être des entiers naturels.' : 'n and k must be natural numbers.')
+          else ...[
+            ResultRow(label: fr ? 'Combinaisons C(n, k)' : 'Combinations C(n, k)', value: k > n ? '0' : r(() => sp.nCr(n, k))),
+            ResultRow(label: fr ? 'Arrangements A(n, k)' : 'Permutations P(n, k)', value: k > n ? '0' : r(() => sp.nPr(n, k))),
+            ResultRow(label: 'n!', value: r(() => sp.factorial(n))),
+            ResultRow(label: fr ? 'k-listes nᵏ' : 'k-tuples nᵏ', value: r(() => m.pow(n, k).toDouble())),
+            ResultRow(label: fr ? 'Combinaisons avec répétition' : 'Multisets', value: r(() => sp.nCr(n + k - 1, k))),
           ],
         ],
       ),
     );
   }
+
 }
 
+class _DistPainter extends CustomPainter {
+  final Distribution d;
+  final (double, double)? shade;
+  final ThemeData theme;
+  _DistPainter(this.d, this.shade, this.theme);
+
+  @override
+  void paint(Canvas c, Size s) {
+    final ink = theme.colorScheme.onSurfaceVariant;
+    final acc = theme.colorScheme.primary;
+    double lo, hi;
+    if (d.discrete) {
+      lo = d.support.$1;
+      hi = d.support.$2.isFinite ? d.support.$2 : d.inv(0.999);
+      if (hi - lo > 80) {
+        lo = m.max(lo, (d.mean - 4 * d.sd).floorToDouble());
+        hi = (d.mean + 4 * d.sd).ceilToDouble();
+      }
+    } else {
+      lo = d.support.$1.isFinite ? d.support.$1 : d.inv(0.0005);
+      hi = d.support.$2.isFinite ? d.support.$2 : d.inv(0.9995);
+      final pad = (hi - lo) * 0.05;
+      lo -= pad;
+      hi += pad;
+    }
+    if (!(hi > lo)) hi = lo + 1;
+    double x(double v) => 12 + (v - lo) / (hi - lo) * (s.width - 24);
+    final base = s.height - 22;
+    var maxY = 0.0;
+    if (d.discrete) {
+      for (var k = lo; k <= hi; k++) {
+        maxY = m.max(maxY, d.pdf(k));
+      }
+    } else {
+      for (var i = 0; i <= 300; i++) {
+        final v = d.pdf(lo + (hi - lo) * i / 300);
+        if (v.isFinite) maxY = m.max(maxY, v);
+      }
+      maxY = m.min(maxY, 50);
+    }
+    if (maxY <= 0) return;
+    double y(double v) => base - (v / maxY).clamp(0, 1.05) * (base - 12);
+    c.drawLine(Offset(0, base), Offset(s.width, base), Paint()..color = ink);
+    bool inShade(double v) => shade != null && v >= shade!.$1 - 1e-9 && v <= shade!.$2 + 1e-9;
+    if (d.discrete) {
+      final w = m.max(2.0, m.min(20.0, (s.width - 24) / (hi - lo + 1) * 0.6));
+      for (var k = lo; k <= hi; k++) {
+        c.drawLine(Offset(x(k), base), Offset(x(k), y(d.pdf(k))), Paint()
+          ..color = inShade(k) ? acc : ink.withValues(alpha: 0.35)
+          ..strokeWidth = w);
+      }
+    } else {
+      final path = Path();
+      final fill = Path();
+      var started = false;
+      for (var i = 0; i <= 400; i++) {
+        final v = lo + (hi - lo) * i / 400;
+        final p = d.pdf(v);
+        final pt = Offset(x(v), y(p.isFinite ? p : maxY));
+        if (!started) {
+          path.moveTo(pt.dx, pt.dy);
+          started = true;
+        } else {
+          path.lineTo(pt.dx, pt.dy);
+        }
+      }
+      if (shade != null) {
+        final a = m.max(lo, shade!.$1), b = m.min(hi, shade!.$2);
+        if (b > a) {
+          fill.moveTo(x(a), base);
+          for (var i = 0; i <= 200; i++) {
+            final v = a + (b - a) * i / 200;
+            final p = d.pdf(v);
+            fill.lineTo(x(v), y(p.isFinite ? p : maxY));
+          }
+          fill.lineTo(x(b), base);
+          fill.close();
+          c.drawPath(fill, Paint()..color = acc.withValues(alpha: 0.3));
+        }
+      }
+      c.drawPath(path, Paint()
+        ..color = acc
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2);
+    }
+    void label(double v) {
+      final tp = TextPainter(text: TextSpan(text: formatNumber(v, digits: 4), style: TextStyle(color: ink, fontSize: 11)), textDirection: TextDirection.ltr)..layout();
+      tp.paint(c, Offset(x(v) - tp.width / 2, base + 4));
+    }
+
+    label(lo.isFinite ? (d.discrete ? lo : lo + (hi - lo) * 0.05) : 0);
+    label(d.mean.isFinite && d.mean >= lo && d.mean <= hi ? d.mean : (lo + hi) / 2);
+    label(d.discrete ? hi : hi - (hi - lo) * 0.05);
+  }
+
+  @override
+  bool shouldRepaint(covariant _DistPainter old) => true;
+}

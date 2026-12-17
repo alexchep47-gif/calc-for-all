@@ -3,7 +3,15 @@ name: Build APK + Web
 on:
   push:
     branches: [ main ]
+  # Validation des PR : analyse, tests, APK et build Web, sans déploiement
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
+
+# Une nouvelle poussée sur une PR annule le run précédent devenu inutile
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write
@@ -17,22 +25,69 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.50.3'
           channel: 'stable'
 
       - run: flutter pub get
 
-      - name: Build APK arm64
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Analyse et tests (bloquants)
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      # APK universel (armeabi-v7a, arm64-v8a, x86_64) : un APK arm64 seul
+      # s'installe sur un téléphone 32 bits mais plante au lancement.
+      - name: Build APK universel
+        run: flutter build apk --release
+
+      - name: Contrôle des architectures de l'APK
+        run: bash .github/scripts/check_apk_abis.sh build/app/outputs/flutter-apk/app-release.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: calc-for-all-apk-arm64
+          name: calc-for-all-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+
+  # Lance réellement l'APK de release sur un émulateur Android 10 (API 29)
+  android-smoke:
+    needs: build-apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: calc-for-all-apk
+          path: apk
+
+      - name: Activer KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Lancement sur Android 10
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash .github/scripts/android_smoke.sh apk/app-release.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-smoke-logs
+          path: |
+            logcat.txt
+            screen.png
+          if-no-files-found: ignore
 
   build-web:
     runs-on: ubuntu-latest
@@ -41,21 +96,21 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.50.3'
           channel: 'stable'
 
       - run: flutter pub get
 
-      - name: Prepare web
+      - name: Analyse et tests (bloquants)
         run: |
-          flutter config --enable-web
-          flutter create --project-name calc_for_all --platforms=web . || true
+          flutter analyze --no-fatal-infos
+          flutter test
 
       - name: Build Flutter Web for /app/
         run: |
           echo "Building version from pubspec:"
           grep '^version:' pubspec.yaml
-          flutter build web --release --base-href "/app/"
+          flutter build web --release --no-web-resources-cdn --base-href "/app/"
           BUILD_ID="${{ github.sha }}"
           echo "$BUILD_ID" > build/web/.last_build_id
           if [ -f build/web/index.html ]; then
@@ -71,6 +126,7 @@ jobs:
           path: build/web
 
       - name: Deploy to calc-for-all-web /app (Vercel)
+        if: github.event_name != 'pull_request'
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
@@ -112,12 +168,12 @@ jobs:
           <!DOCTYPE html><html><head>
           <meta http-equiv="refresh" content="0; url=/app/" />
           <script>location.replace('/app/');</script>
-          </head><body><a href="/app/">Calc For All</a></body></html>
+          </head><body><a href="/app/">Calc for all</a></body></html>
           EOF
           cd /tmp/cfa-web
           git add -A
           git status
           VER=$(grep '^version:' "$GITHUB_WORKSPACE/pubspec.yaml" | head -1 | awk '{print $2}')
-          git commit -m "Deploy Calc For All ${VER} ${{ github.sha }}" || echo "Nothing to commit"
+          git commit -m "Deploy Calc for all ${VER} ${{ github.sha }}" || echo "Nothing to commit"
           git push origin main
           echo "Deployed ${VER} to calc-for-all-web/app — Vercel auto-deploy"
